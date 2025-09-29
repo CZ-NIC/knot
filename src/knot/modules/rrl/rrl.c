@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 #include "contrib/ctype.h"
+#include "contrib/macros.h"
 #include "contrib/time.h"
 #include "contrib/wire_ctx.h"
 #include "knot/include/module.h"
@@ -30,6 +31,30 @@
 #define INST_MAX		1000000
 #define MULT_MAX		4200
 static_assert(KRU_LIMIT / MULT_MAX > INST_MAX, "inconsistent limits");
+
+enum {
+	RRL_SLIPPED = 0,
+	RRL_SLIPPED4,
+	RRL_SLIPPED6,
+	RRL_DROPPED,
+	RRL_DROPPED4,
+	RRL_DROPPED6,
+	RRL_DROPPED_TIME,
+	RRL_DROPPED_TIME4,
+	RRL_DROPPED_TIME6,
+};
+
+const char *stat_names[] = {
+	[RRL_SLIPPED]       = "slipped",
+	[RRL_SLIPPED4]      = "slipped4",
+	[RRL_SLIPPED6]      = "slipped6",
+	[RRL_DROPPED]       = "dropped",
+	[RRL_DROPPED4]      = "dropped4",
+	[RRL_DROPPED6]      = "dropped6",
+	[RRL_DROPPED_TIME]  = "dropped-time",
+	[RRL_DROPPED_TIME4] = "dropped-time4",
+	[RRL_DROPPED_TIME6] = "dropped-time6",
+};
 
 static int aggreg_to_bin(
 	YP_TXT_BIN_PARAMS,
@@ -159,6 +184,13 @@ static uint32_t time_diff_us(const struct timespec *begin, const struct timespec
 	return (result.tv_sec * 1000000) + (result.tv_nsec / 1000);
 }
 
+#define RRL_STATS_INCR(mod, params, ctr) \
+do { \
+	knotd_mod_stats_incr((mod), (params)->thread_id, ctr, 0, 1); \
+	knotd_mod_stats_incr((mod), (params)->thread_id, \
+	                     (params)->remote->ss_family == AF_INET ? ctr##4 : ctr##6, 0, 1); \
+} while (0)
+
 static knotd_proto_state_t protolimit_start(knotd_proto_state_t state,
                                             knotd_qdata_params_t *params,
                                             knotd_mod_t *mod)
@@ -184,7 +216,7 @@ static knotd_proto_state_t protolimit_start(knotd_proto_state_t state,
 	rrl_log_params_t log = { .mod = mod, .proto = params->proto };
 	if (rrl_query(ctx->time_table, params->remote, &log) != KNOT_EOK) {
 		thrd->skip = true;
-		knotd_mod_stats_incr(mod, params->thread_id, 2, 0, 1);
+		RRL_STATS_INCR(mod, params, RRL_DROPPED_TIME);
 		return ctx->dry_run ? state : KNOTD_PROTO_STATE_BLOCK;
 	} else {
 		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thrd->start_time);
@@ -254,12 +286,12 @@ static knotd_state_t ratelimit_apply(knotd_state_t state, knot_pkt_t *pkt,
 
 	if (rrl_slip_roll(ctx->slip)) {
 		// Slip the answer.
-		knotd_mod_stats_incr(mod, qdata->params->thread_id, 0, 0, 1);
+		RRL_STATS_INCR(mod, qdata->params, RRL_SLIPPED);
 		qdata->err_truncated = true;
 		return ctx->dry_run ? state : KNOTD_STATE_FAIL;
 	} else {
 		// Drop the answer.
-		knotd_mod_stats_incr(mod, qdata->params->thread_id, 1, 0, 1);
+		RRL_STATS_INCR(mod, qdata->params, RRL_DROPPED);
 		return ctx->dry_run ? state : KNOTD_STATE_NOOP;
 	}
 }
@@ -337,20 +369,13 @@ int rrl_load(knotd_mod_t *mod)
 		}
 	}
 
-	int ret = knotd_mod_stats_add(mod, "slipped", 1, NULL);
-	if (ret != KNOT_EOK) {
-		ctx_free(ctx);
-		return ret;
-	}
-	ret = knotd_mod_stats_add(mod, "dropped", 1, NULL);
-	if (ret != KNOT_EOK) {
-		ctx_free(ctx);
-		return ret;
-	}
-	ret = knotd_mod_stats_add(mod, "dropped-time", 1, NULL);
-	if (ret != KNOT_EOK) {
-		ctx_free(ctx);
-		return ret;
+	int ret;
+	for (size_t i = 0; i < ARRAY_SIZE(stat_names); i++) {
+		ret = knotd_mod_stats_add(mod, stat_names[i], 1, NULL);
+		if (ret != KNOT_EOK) {
+			ctx_free(ctx);
+			return ret;
+		}
 	}
 
 	/* The explicit reference of the AVX2 variant ensures the optimized

@@ -19,11 +19,18 @@ all supported non-UDP transport protocols (TCP, TLS, and QUIC) and cannot
 be configured per zone.
 
 .. NOTE::
-   This module introduces three statistics counters:
+   This module introduces the following statistics counters:
 
-   - ``slipped`` – The number of slipped UDP responses.
-   - ``dropped`` – The number of dropped UDP responses due to the rate limit.
-   - ``dropped-time`` – The number of dropped non-UDP packets due to the time rate limit.
+   - ``slipped`` – The number of UDP responses sent truncated (slipped) due
+     to the rate limit.
+   - ``dropped`` – The number of UDP responses dropped due to the rate limit.
+   - ``dropped-time`` – The number of non-UDP (TCP, TLS, QUIC) packets dropped
+     due to the time rate limit.
+
+   Each counter is also broken down by address family: counters with the
+   suffix ``4`` (e.g. ``slipped4``) count only IPv4 traffic, and counters with
+   the suffix ``6`` (e.g. ``slipped6``) count only IPv6 traffic. The counter
+   without a suffix is the sum of both.
 
 .. NOTE::
    If the :ref:`Cookies<mod-cookies>` module is active and configured before
