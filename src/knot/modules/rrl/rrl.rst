@@ -22,8 +22,14 @@ be configured per zone.
    This module introduces three statistics counters:
 
    - ``slipped`` – The number of slipped UDP responses.
+   - ``slipped4`` – The number of slipped UDPv4 responses.
+   - ``slipped6`` – The number of slipped UDPv6 responses.
    - ``dropped`` – The number of dropped UDP responses due to the rate limit.
+   - ``dropped4`` – The number of dropped UDPv4 responses due to the rate limit.
+   - ``dropped6`` – The number of dropped UDPv6 responses due to the rate limit.
    - ``dropped-time`` – The number of dropped non-UDP packets due to the time rate limit.
+   - ``dropped-time4`` – The number of dropped non-UDPv4 packets due to the time rate limit.
+   - ``dropped-time6`` – The number of dropped non-UDPv6 packets due to the time rate limit.
 
 .. NOTE::
    If the :ref:`Cookies<mod-cookies>` module is active and configured before
