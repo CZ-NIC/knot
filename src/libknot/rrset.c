@@ -160,9 +160,9 @@ bool knot_rrset_is_nsec3rel(const knot_rrset_t *rr)
 }
 
 _public_
-int knot_rdata_to_canonical(knot_rdata_t *rdata, uint16_t type)
+int knot_rdata_to_canonical(uint8_t *data, uint16_t len, uint16_t type)
 {
-	if (rdata == NULL) {
+	if (data == NULL) {
 		return KNOT_EINVAL;
 	}
 
@@ -172,15 +172,14 @@ int knot_rdata_to_canonical(knot_rdata_t *rdata, uint16_t type)
 	 *   (including the exceptions for DDNS)
 	 * in case of zonefile, ctl or Redis it is scanner-body.rl:_hex_r_data
 	 */
-	const uint16_t rdlen = rdata->len;
-	if (rdlen == 0) {
+	if (len == 0) {
 		return KNOT_EOK;
 	}
 
 	const knot_rdata_descriptor_t *desc = knot_get_rdata_descriptor(type);
 
-	uint8_t *pos = rdata->data;
-	uint8_t *endpos = pos + rdlen;
+	uint8_t *pos = data;
+	uint8_t *endpos = pos + len;
 
 	/* Check the RDATA items against the corresponding descriptor, lower case if needed. */
 	for (int i = 0; desc->block_types[i] != KNOT_RDATA_WF_END; ++i) {
@@ -236,7 +235,7 @@ int knot_rrset_rr_to_canonical(knot_rrset_t *rrset)
 	/* Convert owner for all RRSets. */
 	knot_dname_to_lower(rrset->owner);
 
-	return knot_rdata_to_canonical(rrset->rrs.rdata, rrset->type);
+	return knot_rdata_to_canonical(rrset->rrs.rdata->data, rrset->rrs.rdata->len, rrset->type);
 }
 
 _public_
