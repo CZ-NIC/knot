@@ -241,12 +241,20 @@ AM_CONDITIONAL([ENABLE_PKCS11], [test "$enable_pkcs11" = "yes"])
 AS_IF([test "$enable_pkcs11" != "no"], [
   AC_DEFINE([ENABLE_PKCS11], [1], [Define to 1 to enable PKCS #11 support using GnuTLS.])])
 
+# Asynchronous query handling (must precede QUIC and XDP, which it disables)
+AC_ARG_ENABLE([async-query],
+  AS_HELP_STRING([--enable-async-query=yes|no],
+                 [Enable asynchronous query handling [default=no]]),
+  [], [enable_async_query=no]
+)
+
 # QUIC support
 AC_ARG_ENABLE([quic],
   AS_HELP_STRING([--enable-quic=auto|yes|no|embedded],
                  [DoQ support (needs libngtcp2 >= 0.17.0, gnutls >= 3.7.3) [default=auto]]),
   [], [enable_quic=auto]
 )
+AS_IF([test "$enable_async_query" = "yes"], [enable_quic=no])
 
 AS_CASE([$enable_quic],
   [auto], [PKG_CHECK_MODULES([libngtcp2], [libngtcp2 >= 0.17.0 libngtcp2_crypto_gnutls], [enable_quic=yes], [enable_quic=no])],
@@ -354,6 +362,7 @@ AC_ARG_ENABLE([xdp],
                  [enable eXpress Data Path [default=auto]]),
   [], [enable_xdp=auto]
 )
+AS_IF([test "$enable_async_query" = "yes"], [enable_xdp=no])
 
 PKG_CHECK_MODULES([libbpf], [libbpf],
   [save_LIBS=$LIBS
@@ -953,12 +962,6 @@ AC_ARG_WITH([udp-max-size],
 )
 
 AC_DEFINE_UNQUOTED([KNOT_MAX_UDP_REQRESP_SIZE_BYTES], [$udp_max_size], [Value of udp max message size])
-
-AC_ARG_ENABLE([async-query],
-  AS_HELP_STRING([--enable-async-query=yes|no],
-                 [Enable asynchronous query handling [default=no]]),
-  [], [enable_async_query=no]
-)
 
 AS_CASE([$enable_async_query],
   [yes], [
