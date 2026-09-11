@@ -133,6 +133,7 @@
 #define C_REPRO_SIGNING		"\x14""reproducible-signing"
 #define C_RETRY_MAX_INTERVAL	"\x12""retry-max-interval"
 #define C_RETRY_MIN_INTERVAL	"\x12""retry-min-interval"
+#define C_REUSE_TRASH_KEYS	"\x10""reuse-trash-keys"
 #define C_REVERSE_GEN		"\x10""reverse-generate"
 #define C_RING_SIZE		"\x09""ring-size"
 #define C_RMT			"\x06""remote"

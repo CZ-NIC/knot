@@ -76,12 +76,16 @@ typedef enum {
 	DNSKEY_GENERATE_FOR_LATER = (1 << 4), // Pregenerated key for later automatic use.
 	DNSKEY_GENERATE_ADT_ON    = (1 << 5), // DELEG-awareness signaling flag
 	DNSKEY_GENERATE_PUB_ONLY  = (1 << 6), // Public-only flag
+	DNSKEY_GENERATE_TRY_TRASH = (1 << 7), // Prefer a matching key from the trash bin if allowed by the policy.
 } kdnssec_generate_flags_t;
 
 void normalize_generate_flags(kdnssec_generate_flags_t *flags);
 
 /*!
  * \brief Generate new key, store all details in new kasp key structure.
+ *
+ * \note An already existing key can be used instead: a corresponding key pregenerated
+ *       for later use, or a trashed key of this zone if DNSKEY_GENERATE_TRY_TRASH is set.
  *
  * \param ctx           kasp context
  * \param flags         determine if to use the key as KSK and/or ZSK and SEP flag

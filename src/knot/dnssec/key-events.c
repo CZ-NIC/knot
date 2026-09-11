@@ -121,6 +121,18 @@ static void clear_future_timers(knot_kasp_key_t *key, kdnssec_ctx_t *ctx)
 	}
 }
 
+static void set_new_key_timing(knot_kasp_key_t *key, kdnssec_ctx_t *ctx,
+                               kdnssec_generate_flags_t flags,
+                               knot_time_t when_active, bool pre_active)
+{
+	key->timing.remove = 0;
+	key->timing.retire = 0;
+	key->timing.active = ((flags & DNSKEY_GENERATE_KSK) ? 0 : when_active);
+	key->timing.ready  = ((flags & DNSKEY_GENERATE_KSK) ? when_active : 0);
+	key->timing.publish    = (pre_active ? 0 : ctx->now);
+	key->timing.pre_active = (pre_active ? ctx->now : 0);
+}
+
 static int generate_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
 			knot_time_t when_active, bool pre_active)
 {
@@ -132,12 +144,7 @@ static int generate_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
 		return ret;
 	}
 
-	key->timing.remove = 0;
-	key->timing.retire = 0;
-	key->timing.active = ((flags & DNSKEY_GENERATE_KSK) ? 0 : when_active);
-	key->timing.ready  = ((flags & DNSKEY_GENERATE_KSK) ? when_active : 0);
-	key->timing.publish    = (pre_active ? 0 : ctx->now);
-	key->timing.pre_active = (pre_active ? ctx->now : 0);
+	set_new_key_timing(key, ctx, flags, when_active, pre_active);
 
 	return KNOT_EOK;
 }
@@ -170,12 +177,7 @@ static int share_or_generate_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t fl
 		if (ret != KNOT_EOK) {
 			return ret;
 		}
-		key->timing.remove = 0;
-		key->timing.retire = 0;
-		key->timing.active = ((flags & DNSKEY_GENERATE_KSK) ? 0 : when_active);
-		key->timing.ready  = ((flags & DNSKEY_GENERATE_KSK) ? when_active : 0);
-		key->timing.publish    = (pre_active ? 0 : ctx->now);
-		key->timing.pre_active = (pre_active ? ctx->now : 0);
+		set_new_key_timing(key, ctx, flags, when_active, pre_active);
 
 		ret = kdnssec_ctx_commit(ctx);
 		if (ret != KNOT_EOK) {
@@ -211,12 +213,7 @@ static int share_or_generate_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t fl
 		if (ret == KNOT_EOK) {
 			knot_kasp_key_t *newkey = key_get_by_id(ctx, borrow_key);
 			assert(newkey != NULL);
-			newkey->timing.remove = 0;
-			newkey->timing.retire = 0;
-			newkey->timing.active = ((flags & DNSKEY_GENERATE_KSK) ? 0 : when_active);
-			newkey->timing.ready  = ((flags & DNSKEY_GENERATE_KSK) ? when_active : 0);
-			newkey->timing.publish    = (pre_active ? 0 : ctx->now);
-			newkey->timing.pre_active = (pre_active ? ctx->now : 0);
+			set_new_key_timing(newkey, ctx, flags, when_active, pre_active);
 			newkey->is_ksk = (flags & DNSKEY_GENERATE_KSK);
 			newkey->is_zsk = (flags & DNSKEY_GENERATE_ZSK);
 		}
@@ -741,7 +738,7 @@ int knot_dnssec_key_rollover(kdnssec_ctx_t *ctx, zone_sign_roll_flags_t flags,
 			if (ctx->policy->ksk_shared) {
 				ret = share_or_generate_key(ctx, GEN_KSK_FLAGS, ctx->now, false);
 			} else {
-				ret = generate_key(ctx, GEN_KSK_FLAGS, ctx->now, false);
+				ret = generate_key(ctx, GEN_KSK_FLAGS | DNSKEY_GENERATE_TRY_TRASH, ctx->now, false);
 			}
 			if (ret == KNOT_EOK) {
 				reschedule->plan_ds_check = true;
@@ -753,7 +750,7 @@ int knot_dnssec_key_rollover(kdnssec_ctx_t *ctx, zone_sign_roll_flags_t flags,
 			reschedule->keys_changed = true;
 			if (!ctx->policy->single_type_signing &&
 			    !key_present(ctx, false, true)) {
-				ret = generate_key(ctx, DNSKEY_GENERATE_ZSK, ctx->now, false);
+				ret = generate_key(ctx, DNSKEY_GENERATE_ZSK | DNSKEY_GENERATE_TRY_TRASH, ctx->now, false);
 			}
 		}
 	}

@@ -2157,6 +2157,7 @@ DNSSEC policy configuration.
      deleg-adt: BOOL
      delete-delay: TIME
      trash-delay: TIME
+     reuse-trash-keys: BOOL
      propagation-delay: TIME
      rrsig-lifetime: TIME
      rrsig-refresh: TIME
@@ -2419,6 +2420,42 @@ avoid using the "trash bin" for deleted DNSSEC keys and remove them immediately
 once they are deleted. The "trash bin" may be managed using :doc:`keymgr<man_keymgr>`.
 
 *Default:* 2 * :ref:`policy_rrsig-lifetime`
+
+.. _policy_reuse-trash-keys:
+
+reuse-trash-keys
+-----------------
+
+If enabled, whenever a zone using this policy is (re)loaded with no DNSSEC keys of
+its own at all, Knot first looks for a still-valid (unexpired) key of the required
+type (KSK, ZSK, or CSK) and algorithm belonging to that exact zone name in the
+policy's "trash bin" (see :ref:`trash-delay<policy_trash-delay>`), and reuses it
+(same key material, same keytag, same DS) instead of generating a new key. If
+several matching trashed keys qualify, the most recently deleted one is used. This
+only ever applies at the moment a zone has zero active keys (never during a key
+rollover), and is purely a best-effort optimization: if no suitable trashed key is
+found, a new key is generated exactly as when this option is disabled.
+
+This is useful when a zone is deleted and promptly recreated under the same name
+(for example a zone dropped from and re-added to a :ref:`catalog zone<Catalog
+zones>`), so that a previously published DS record at the parent zone doesn't need
+to be re-established, avoiding a DNSSEC validation outage while the new DS
+propagates. A reused key is activated immediately, without the usual
+:ref:`propagation-delay<policy_propagation-delay>` staging, since its DNSKEY/DS was
+already published before.
+
+Has no effect on a KSK governed by :ref:`ksk-shared<policy_ksk-shared>` -- that
+option's own key-sharing behavior takes precedence for the KSK, this option still
+applies normally to the ZSK.
+
+.. WARNING::
+   A key is only ever discarded from the trash bin (and thus stops being eligible
+   for reuse) after :ref:`trash-delay<policy_trash-delay>` elapses. If a zone's key
+   was deleted because it was suspected to be compromised, reusing it automatically
+   would resurrect that same key -- discard it explicitly with :doc:`keymgr<man_keymgr>`
+   ``trash-discard`` first in that situation.
+
+*Default:* ``off``
 
 .. _policy_propagation-delay:
 

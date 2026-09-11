@@ -103,6 +103,7 @@ typedef struct {
 	uint32_t ksk_lifetime;              // like knot_time_t
 	uint32_t delete_delay;              // like knot_timediff_t
 	uint32_t trash_delay;               // like knot_timediff_t
+	bool reuse_trash_keys;
 	bool ksk_shared;
 	bool single_type_signing;
 	bool sts_default;                   // single-type-signing was set to default value

@@ -90,6 +90,9 @@ static void policy_load(knot_kasp_policy_t *policy, conf_t *conf, conf_val_t *id
 	policy->rrsig_lifetime = conf_int(&val);
 	policy->trash_delay = (trash != YP_NIL) ? trash : 2 * policy->rrsig_lifetime;
 
+	val = conf_id_get(conf, C_POLICY, C_REUSE_TRASH_KEYS, id);
+	policy->reuse_trash_keys = conf_bool(&val);
+
 	val = conf_id_get(conf, C_POLICY, C_RRSIG_PREREFRESH, id);
 	num = conf_int(&val);
 	policy->rrsig_prerefresh = (num != YP_NIL) ? num :

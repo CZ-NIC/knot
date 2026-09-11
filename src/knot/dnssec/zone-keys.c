@@ -136,13 +136,101 @@ static int generate_keytag_unconflict(kdnssec_ctx_t *ctx,
 	return KNOT_EOK;
 }
 
-static bool key_corresponds(knot_kasp_key_t *key, kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags)
+static bool key_type_corresponds(knot_kasp_key_t *key, kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags)
 {
 	return !key->is_pub_only &&
 	       key->is_ksk == (bool)(flags & DNSKEY_GENERATE_KSK) &&
 	       key->is_zsk == (bool)(flags & DNSKEY_GENERATE_ZSK) &&
-	       dnssec_key_get_algorithm(key->key) == ctx->policy->algorithm &&
+	       dnssec_key_get_algorithm(key->key) == ctx->policy->algorithm;
+}
+
+static bool key_corresponds(knot_kasp_key_t *key, kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags)
+{
+	return key_type_corresponds(key, ctx, flags) &&
 	       dnssec_key_get_size(key->key) == (key->is_ksk ? ctx->policy->ksk_size : ctx->policy->zsk_size);
+}
+
+static void free_kasp_key(knot_kasp_key_t *key)
+{
+	dnssec_key_free(key->key);
+	free(key->id);
+}
+
+static int load_trash_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
+                          key_params_t *params, knot_kasp_key_t *key)
+{
+	int ret = params2kaspkey(ctx->zone->dname, params, key);
+	if (ret != KNOT_EOK) {
+		return ret;
+	}
+
+	// The key can be already expired if the garbage collector hasn't run yet.
+	if (key->is_for_later || !key_type_corresponds(key, ctx, flags) ||
+	    knot_time_lt(key->timing.remove, ctx->now)) {
+		free_kasp_key(key);
+		return KNOT_ENOENT;
+	}
+
+	dnssec_key_set_flags(key->key, dnskey_flags(flags & DNSKEY_GENERATE_SEP_ON, flags & DNSKEY_GENERATE_ADT_ON));
+	ret = kdnssec_load_private(ctx->keystores, key->id, key->key, NULL, NULL, NULL);
+	if (ret == KNOT_EOK && dnssec_key_get_keytag(key->key) != params->keytag) {
+		log_zone_warning(ctx->zone->dname, "DNSSEC, trashed key %s, keytag mismatch, skipping",
+		                 key->id);
+		ret = KNOT_EMALF;
+	}
+	if (ret != KNOT_EOK) {
+		free_kasp_key(key);
+	}
+
+	return ret;
+}
+
+/*! \brief Move the most recently trashed usable key back to the zone. */
+static int reuse_trash_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
+                           knot_kasp_key_t **key_ptr)
+{
+	list_t trash;
+	int ret = kasp_db_list_keys(ctx->kasp_db, ctx->zone->dname, NULL, &trash, true);
+	if (ret != KNOT_EOK) {
+		return ret;
+	}
+
+	knot_kasp_key_t best = { 0 };
+
+	ptrnode_t *node;
+	WALK_LIST(node, trash) {
+		key_params_t *params = node->d;
+		knot_kasp_key_t key;
+		// Note that timing.created of a trashed key is the time of its deletion.
+		if ((best.key == NULL || knot_time_gt(params->timing.created, best.timing.created)) &&
+		    load_trash_key(ctx, flags, params, &key) == KNOT_EOK) {
+			free_kasp_key(&best);
+			best = key;
+		}
+		free_key_params(params);
+	}
+	ptrlist_deep_free(&trash, NULL);
+
+	if (best.key == NULL) {
+		return KNOT_ENOENT;
+	}
+
+	// The original timers aren't preserved in the trash.
+	best.timing = (knot_kasp_key_timing_t){ .created = ctx->now };
+
+	ret = kasp_zone_append(ctx->zone, &best);
+	if (ret != KNOT_EOK) {
+		free_kasp_key(&best);
+		return ret;
+	}
+	*key_ptr = &ctx->zone->keys[ctx->zone->num_keys - 1];
+
+	log_zone_notice(ctx->zone->dname,
+	                "DNSSEC, reusing trashed %s (tag %hu) instead of generating a new key",
+	                best.is_ksk ? (best.is_zsk ? "CSK" : "KSK") : "ZSK",
+	                dnssec_key_get_keytag(best.key));
+
+	return KNOT_EOK;
 }
 
 int kdnssec_generate_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
@@ -156,6 +244,11 @@ int kdnssec_generate_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
 	normalize_generate_flags(&flags);
 	if (ctx->policy->deleg_aware) {
 		flags |= DNSKEY_GENERATE_ADT_ON;
+	}
+
+	if ((flags & DNSKEY_GENERATE_TRY_TRASH) && ctx->policy->reuse_trash_keys &&
+	    reuse_trash_key(ctx, flags, key_ptr) == KNOT_EOK) {
+		return KNOT_EOK;
 	}
 
 	for (size_t i = 0; !(flags & DNSKEY_GENERATE_FOR_LATER) && i < ctx->zone->num_keys; i++) {
