@@ -1124,16 +1124,13 @@ static void print_key_brief(const knot_kasp_key_t *key, key_info_t *info,
 		printf(" %sADT%s", COL_BLUE(c), COL_RST(c));
 	}
 
-	if (key->is_pub_only) {
-		printf(" %s%spublic-only%s", COL_BOLD(c), COL_MGNT(c), COL_RST(c));
-	}
-
 	if (key->is_for_later) {
 		printf(" %s%sfor-later%s", COL_BOLD(c), COL_MGNT(c), COL_RST(c));
 	}
 
-	assert(info->missing || info->ks_name);
-	if (info->undecrypt) {
+	if (key->is_pub_only) {
+		printf(" %s%spublic-only%s", COL_BOLD(c), COL_MGNT(c), COL_RST(c));
+	} else if (info->undecrypt) {
 		printf(" %s%sundecryptable%s", COL_BOLD(c), COL_YELW(c), COL_RST(c));
 	} else if (info->missing) {
 		printf(" %s%smissing%s", COL_BOLD(c), COL_YELW(c), COL_RST(c));
@@ -1193,7 +1190,7 @@ static void print_key_full(const knot_kasp_key_t *key, key_info_t *info,
 	       (info->undecrypt ? "yes" : "no "), (info->missing ? "yes" : "no "),
 	       (trash ? "yes" : "no "));
 
-	if (info->missing) {
+	if (info->missing || key->is_pub_only) {
 		printf(" keystore=-/-");
 	} else {
 		assert(info->ks_name);
@@ -1238,7 +1235,7 @@ static void print_key_json(const knot_kasp_key_t *key, key_info_t *info,
 
 	const char *ks_type = "-";
 	const char *ks_name = ks_type;
-	if (!info->missing) {
+	if (!info->missing && !key->is_pub_only) {
 		ks_type = keystore_str(info->backend);
 		assert(info->ks_name);
 		ks_name = info->ks_name;
