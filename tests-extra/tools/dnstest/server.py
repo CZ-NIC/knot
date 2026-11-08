@@ -511,6 +511,8 @@ class Server(object):
     def _asan_check(self):
         if os.path.isfile(self.ferr) and fsearch(self.ferr, "LeakSanitizer"):
             set_err("LeakSanitizer")
+        if os.path.isfile(self.ferr) and fsearch(self.ferr, "AddressSanitizer"):
+            set_err("AddressSanitizer")
 
     def _assert_check(self):
         if os.path.isfile(self.ferr) and fsearch(self.ferr, "Assertion"):
