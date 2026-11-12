@@ -35,7 +35,7 @@ static int destroy_node_rrsets_from_tree(zone_node_t *node, _unused_ void *data)
  */
 static zone_node_t *node_new_for_contents(const knot_dname_t *owner, const zone_contents_t *contents)
 {
-	assert(contents->nsec3_nodes == NULL || contents->nsec3_nodes->flags == contents->nodes->flags);
+	assert(contents->nsec3_nodes == NULL || (contents->nsec3_nodes->flags ^ contents->nodes->flags) == ZONE_TREE_NSEC3);
 	return node_new_for_tree(owner, contents->nodes, NULL);
 }
 
@@ -127,7 +127,7 @@ zone_contents_t *zone_contents_new(const knot_dname_t *apex_name, bool use_binod
 		return NULL;
 	}
 
-	contents->nodes = zone_tree_create(use_binodes);
+	contents->nodes = zone_tree_create(use_binodes ? ZONE_TREE_USE_BINODES : 0);
 	if (contents->nodes == NULL) {
 		goto cleanup;
 	}
@@ -159,11 +159,10 @@ zone_tree_t *zone_contents_tree_for_rr(zone_contents_t *contents, const knot_rrs
 	bool nsec3rel = knot_rrset_is_nsec3rel(rr);
 
 	if (nsec3rel && contents->nsec3_nodes == NULL) {
-		contents->nsec3_nodes = zone_tree_create((contents->nodes->flags & ZONE_TREE_USE_BINODES));
+		contents->nsec3_nodes = zone_tree_create((contents->nodes->flags | ZONE_TREE_NSEC3));
 		if (contents->nsec3_nodes == NULL) {
 			return NULL;
 		}
-		contents->nsec3_nodes->flags = contents->nodes->flags;
 	}
 
 	return nsec3rel ? contents->nsec3_nodes : contents->nodes;

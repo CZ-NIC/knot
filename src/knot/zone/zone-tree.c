@@ -26,13 +26,11 @@ static int tree_apply_cb(trie_val_t *node, void *data)
 	return f->func(n, f->data);
 }
 
-zone_tree_t *zone_tree_create(bool use_binodes)
+zone_tree_t *zone_tree_create(zone_tree_flag_t flags)
 {
 	zone_tree_t *t = calloc(1, sizeof(*t));
 	if (t != NULL) {
-		if (use_binodes) {
-			t->flags = ZONE_TREE_USE_BINODES;
-		}
+		t->flags = flags;
 		t->trie = trie_create(NULL);
 		if (t->trie == NULL) {
 			free(t);
@@ -221,6 +219,8 @@ int zone_tree_add_node(zone_tree_t *tree, zone_node_t *apex, const knot_dname_t 
 		*new_node = apex;
 		return KNOT_EOK;
 	} else if (in_bailiwick < 0) {
+		return KNOT_EOUTOFZONE;
+	} else if ((tree->flags & ZONE_TREE_NSEC3) && in_bailiwick != 1) {
 		return KNOT_EOUTOFZONE;
 	}
 
