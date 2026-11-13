@@ -599,7 +599,7 @@ add_nsec3n:
 
 int delete_nsec3_chain(zone_update_t *up)
 {
-	zone_tree_t *empty = zone_tree_create(false);
+	zone_tree_t *empty = zone_tree_create(ZONE_TREE_NSEC3);
 	if (empty == NULL) {
 		return KNOT_ENOMEM;
 	}
@@ -619,7 +619,7 @@ int knot_nsec3_create_chain(const zone_contents_t *zone,
 	assert(zone);
 	assert(params);
 
-	zone_tree_t *nsec3_nodes = zone_tree_create(false);
+	zone_tree_t *nsec3_nodes = zone_tree_create(ZONE_TREE_NSEC3);
 	if (!nsec3_nodes) {
 		return KNOT_ENOMEM;
 	}

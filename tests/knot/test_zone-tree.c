@@ -69,6 +69,12 @@ static int ztree_node_counter(zone_node_t *node, void *data)
 	return KNOT_EOK;
 }
 
+zone_node_t *test_newnode_cb(const knot_dname_t *dname, void *ctx)
+{
+	(void)ctx;
+	return node_new(dname, false, false, NULL);
+}
+
 int main(int argc, char *argv[])
 {
 	plan_lazy();
@@ -76,7 +82,7 @@ int main(int argc, char *argv[])
 	ztree_init_data();
 
 	/* 1. create test */
-	zone_tree_t* t = zone_tree_create(false);
+	zone_tree_t* t = zone_tree_create(0);
 	ok(t != NULL, "ztree: created");
 
 	/* 2. insert test */
@@ -130,6 +136,33 @@ int main(int argc, char *argv[])
 	ret = zone_tree_del_subtree(t, (const knot_dname_t *)"\x02""ns", false);
 	ok(ret == KNOT_EOK && zone_tree_get(t, NAME[3]) == NULL, "ztree: subtree deletion with root");
 
+	zone_tree_free(&t);
+
+	/* NSEC3 tree */
+	t = zone_tree_create(ZONE_TREE_NSEC3);
+	for (i = 0; i < NCOUNT; ++i) {
+		node = NULL;
+		ret = zone_tree_add_node(t, NODEE[0], NAME[i], test_newnode_cb, NULL, &node);
+		switch (i) {
+		case 0:
+			ok(ret == KNOT_EOK && node == NODEE[0], "jumped over apex");
+			break;
+		case 1:
+			ok(ret != KNOT_EOK, "refused to add NSEC3 node with incorrect label count");
+			break;
+		default:
+			ok(ret == KNOT_EOK, "added NSEC3 node");
+		}
+	}
+	for (i = 0; i < NCOUNT; ++i) {
+		node = zone_tree_get(t, NAME[i]);
+		if (i <= 1) {
+			ok(node == NULL, "non-present NSEC3 node with incorrect label count");
+		} else {
+			ok(node != NULL, "present NSEC3 node");
+			zone_tree_del_node(t, node, true);
+		}
+	}
 	zone_tree_free(&t);
 
 	// free exactly what left

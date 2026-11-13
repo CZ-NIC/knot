@@ -9,21 +9,23 @@
 #include "contrib/ucw/lists.h"
 #include "knot/zone/node.h"
 
-enum {
+typedef enum {
 	/*! Indication of a zone tree with bi-nodes (two zone_node_t structures allocated for one node). */
-	ZONE_TREE_USE_BINODES = (1 << 0),
+	ZONE_TREE_USE_BINODES    = (1 << 0),
 	/*! If set, from each bi-node in the zone tree, the second zone_node_t is valid. */
-	ZONE_TREE_BINO_SECOND = (1 << 1),
+	ZONE_TREE_BINO_SECOND    = (1 << 1),
 	/*! Indication of presence of a DELEG record anywhere in the tree. */
 	ZONE_TREE_CONTAINS_DELEG = (1 << 2),
 	/*! DELEG-awareness of the zone. */
 	ZONE_TREE_DELEG_AWARE    = (1 << 3),
-};
+	/*! NSEC3 tree only allows one level of labels below apex. */
+	ZONE_TREE_NSEC3          = (1 << 4),
+} zone_tree_flag_t;
 
 typedef struct {
 	trie_t *trie;
 	trie_cow_t *cow; // non-NULL only during zone update
-	uint16_t flags;
+	zone_tree_flag_t flags;
 } zone_tree_t;
 
 /*!
@@ -66,7 +68,7 @@ typedef struct {
  *
  * \return created zone tree structure.
  */
-zone_tree_t *zone_tree_create(bool use_binodes);
+zone_tree_t *zone_tree_create(zone_tree_flag_t flags);
 
 zone_tree_t *zone_tree_cow(zone_tree_t *from);
 
@@ -137,11 +139,11 @@ int zone_tree_insert(zone_tree_t *tree, zone_node_t **node);
  *
  * \param tree   Zone tree to insert into.
  * \param node   Node to be inserted with parents.
- * \param without_parents   Actually, insert it without parents.
+ * \param without_apex   Don't insert the topmost parent.
  *
  * \return KNOT_E*
  */
-int zone_tree_insert_with_parents(zone_tree_t *tree, zone_node_t *node, bool without_parents);
+int zone_tree_insert_with_parents(zone_tree_t *tree, zone_node_t *node, bool without_apex);
 
 /*!
  * \brief Finds node with the given owner in the zone tree.

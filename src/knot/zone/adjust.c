@@ -443,12 +443,11 @@ static int zone_adjust_tree_parallel(zone_tree_t *tree, adjust_ctx_t *ctx,
 		args[i].thr_id = i;
 		args[i].ret = -1;
 		if (ctx->changed_nodes != NULL) {
-			args[i].ctx.changed_nodes = zone_tree_create(true);
+			args[i].ctx.changed_nodes = zone_tree_create(tree->flags);
 			if (args[i].ctx.changed_nodes == NULL) {
 				ret = KNOT_ENOMEM;
 				break;
 			}
-			args[i].ctx.changed_nodes->flags = tree->flags;
 		}
 	}
 	if (ret != KNOT_EOK) {

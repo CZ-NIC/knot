@@ -139,26 +139,23 @@ int apply_init_ctx(apply_ctx_t *ctx, zone_contents_t *contents, uint32_t flags)
 
 	ctx->contents = contents;
 
-	ctx->node_ptrs = zone_tree_create(true);
+	ctx->node_ptrs = zone_tree_create(contents->nodes->flags);
 	if (ctx->node_ptrs == NULL) {
 		return KNOT_ENOMEM;
 	}
-	ctx->node_ptrs->flags = contents->nodes->flags;
 
-	ctx->nsec3_ptrs = zone_tree_create(true);
+	ctx->nsec3_ptrs = zone_tree_create(contents->nodes->flags | ZONE_TREE_NSEC3);
 	if (ctx->nsec3_ptrs == NULL) {
 		zone_tree_free(&ctx->node_ptrs);
 		return KNOT_ENOMEM;
 	}
-	ctx->nsec3_ptrs->flags = contents->nodes->flags;
 
-	ctx->adjust_ptrs = zone_tree_create(true);
+	ctx->adjust_ptrs = zone_tree_create(contents->nodes->flags);
 	if (ctx->adjust_ptrs == NULL) {
 		zone_tree_free(&ctx->nsec3_ptrs);
 		zone_tree_free(&ctx->node_ptrs);
 		return KNOT_ENOMEM;
 	}
-	ctx->adjust_ptrs->flags = contents->nodes->flags;
 
 	ctx->flags = flags;
 
