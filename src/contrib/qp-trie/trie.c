@@ -502,8 +502,13 @@ trie_val_t* trie_get_try_wildcard(trie_t *tbl, const trie_key_t *key, uint32_t l
 	return trie_get_try(tbl, wild_key, wild_len);
 }
 
-/*! \brief Delete leaf t with parent p; b is the bit for t under p.
- * Optionally return the deleted value via val. */
+/*!
+ * \brief Delete the leaf described by \a found (see struct found).
+ *
+ * Optionally return the deleted value via val.
+ *
+ * \return KNOT_EOK, or KNOT_ENOENT if found.l is NULL.
+ */
 static int del_found(trie_t *tbl, struct found found, trie_val_t *val)
 {
 	node_t *t = found.l;
@@ -525,6 +530,7 @@ static int del_found(trie_t *tbl, struct found found, trie_val_t *val)
 	node_t *tp = twigs(p);
 	uint ci = twig_number(t, p);
 	uint cc = branch_weight(p); // child count
+	assert(ci < cc);
 
 	if (cc == 2) {
 		// collapse binary node p: move the other child to the parent
@@ -762,6 +768,7 @@ static int ns_prev_leaf(nstack_t *ns)
 		t = ns->stack[ns->len - 1];
 		node_t *p = ns->stack[ns->len - 2];
 		uint ci = twig_number(t, p);
+		assert(ci < TWIDTH_BMP);
 		if (ci == 0) // we've got to go up again
 			continue;
 		// t isn't the first child -> go down the previous one
