@@ -195,6 +195,8 @@ static int process_normal(conf_t *conf, zone_t *zone, list_t *requests)
 	bool dnssec_enable = conf_bool(&val);
 	val = conf_zone_get(conf, C_ZONEMD_GENERATE, zone->name);
 	unsigned digest_alg = conf_opt(&val);
+	val = conf_zone_get(conf, C_ZONEMD_SCHEME, zone->name);
+	unsigned digest_scheme = conf_opt(&val);
 	if (dnssec_enable) {
 		if (up.flags & UPDATE_FULL) {
 			zone_sign_reschedule_t resch = { 0 };
@@ -209,7 +211,7 @@ static int process_normal(conf_t *conf, zone_t *zone, list_t *requests)
 			ret = zone_update_increment_soa(&up, conf);
 		}
 		if (ret == KNOT_EOK) {
-			ret = zone_update_add_digest(&up, digest_alg, false);
+			ret = zone_update_add_digest(&up, digest_alg, digest_scheme, false);
 		}
 	}
 	if (ret != KNOT_EOK) {

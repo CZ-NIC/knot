@@ -16,17 +16,43 @@
 
 #define DIGEST_BUF_MIN 4096
 
+/*! \brief Non-persistent context for one digest computation event. */
 typedef struct {
 	size_t buf_size;
 	uint8_t *buf;
-	struct dnssec_digest_ctx *digest_ctx;
 	bool ignore_dnssec;
 } contents_digest_ctx_t;
 
-static int digest_rrset(knot_rrset_t *rrset, bool is_apex, void *vctx)
+void zone_contents_digest_clear(zone_contents_digest_t *dig)
 {
-	contents_digest_ctx_t *ctx = vctx;
+	if (dig == NULL || dig->ctx == NULL) {
+		return;
+	}
+	if (dig->scheme == ZONEMD_SCHEME_SIMPLE) {
+		dnssec_digest_clear(dig->ctx);
+	} else if (dig->scheme == ZONEMD_SCHEME_MERKLE3) {
+		zis2_tree_free(dig->ctx);
+	}
+	memset(dig, 0, sizeof(*dig));
+}
 
+static bool supported_zonemd(const knot_rdata_t *zonemd)
+{
+	int alg = knot_zonemd_algorithm(zonemd);
+	int sch = knot_zonemd_scheme(zonemd);
+	return ((alg == KNOT_ZONEMD_ALGORITHM_SHA384 || alg == KNOT_ZONEMD_ALGORITHM_SHA512) &&
+	        (sch == KNOT_ZONEMD_SCHEME_SIMPLE || sch == KNOT_ZONEMD_SCHEME_MERKLE3));
+}
+
+static int hash_cb(uint8_t *out, const uint8_t *in, size_t amount, void *ctx, int algorithm)
+{
+	(void)ctx;
+	dnssec_binary_t in_bin = { .size = amount, .data = (void *)in };
+	return dnssec_digest_fast(algorithm, &in_bin, out);
+}
+
+static int digest_rrset(knot_rrset_t *rrset, bool is_apex, bool remove, zone_contents_digest_t *dctx, contents_digest_ctx_t *ctx)
+{
 	// ignore apex ZONEMD
 	if (is_apex && rrset->type == KNOT_RRTYPE_ZONEMD) {
 		return KNOT_EOK;
@@ -80,20 +106,43 @@ static int digest_rrset(knot_rrset_t *rrset, bool is_apex, void *vctx)
 
 	// digest serialized RRSet
 	dnssec_binary_t bufbin = { ret, ctx->buf };
-	return dnssec_digest(ctx->digest_ctx, &bufbin);
+	if (dctx->scheme == ZONEMD_SCHEME_SIMPLE) {
+		return dnssec_digest(dctx->ctx, &bufbin);
+	} else if (dctx->scheme == ZONEMD_SCHEME_MERKLE3) {
+		uint8_t rrhash[dnssec_digest_length(dctx->algorithm)];
+		ret = dnssec_digest_fast(dctx->algorithm, &bufbin, rrhash);
+		if (ret == KNOT_EOK && remove) {
+			ret = zis2_tree_rem(dctx->ctx, rrhash);
+		} else if (ret == KNOT_EOK) {
+			ret = zis2_tree_add(dctx->ctx, rrhash);
+		}
+		return ret;
+	} else {
+		assert(0);
+		return KNOT_EINVAL;
+	}
 }
 
-int zone_contents_digest(const zone_contents_t *contents, int algorithm,
-                         bool ignore_dnssec,
+int zone_contents_digest(zone_contents_t *contents,
+                         struct zone_update *update,
+                         int algorithm, int scheme,
+                         bool ignore_dnssec, bool validate,
                          double *duration, char meminfo[256],
-                         uint8_t **out_digest, size_t *out_size)
+                         uint8_t *out)
 {
-	if (out_digest == NULL || out_size == NULL) {
+	if (out == NULL || (contents == NULL) == (update == NULL)) {
 		return KNOT_EINVAL;
 	}
 
+	zone_contents_digest_t *dctx = &contents->digest[validate];
 	if (contents == NULL) {
-		return KNOT_EEMPTYZONE;
+		dctx = &update->new_cont->digest[validate];
+	}
+
+	if (algorithm != dctx->algorithm || scheme != dctx->scheme) {
+		zone_contents_digest_clear(dctx);
+		dctx->algorithm = algorithm;
+		dctx->scheme = scheme;
 	}
 
 	contents_digest_ctx_t ctx = {
@@ -105,67 +154,102 @@ int zone_contents_digest(const zone_contents_t *contents, int algorithm,
 		return KNOT_ENOMEM;
 	}
 
-	int ret = dnssec_digest_init(algorithm, &ctx.digest_ctx);
-	if (ret != KNOT_EOK) {
-		free(ctx.buf);
-		return ret;
+	bool incremental = (scheme == ZONEMD_SCHEME_MERKLE3 && dctx->ctx != NULL && update != NULL && (update->flags & UPDATE_INCREMENTAL));
+
+	int ret = KNOT_EOK;
+	if (scheme == ZONEMD_SCHEME_SIMPLE) {
+		ret = dnssec_digest_init(algorithm, (dnssec_digest_ctx_t **)&dctx->ctx);
+		if (ret != KNOT_EOK) {
+			goto finish;
+		}
+	} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
+		if (dctx->ctx == NULL) {
+			dctx->ctx = zis2_tree_new(3, dnssec_digest_length(algorithm), algorithm, NULL);
+			if (dctx->ctx == NULL) {
+				ret = KNOT_ENOMEM;
+				goto finish;
+			}
+		} else if (zis2_tree_algorithm(dctx->ctx) != algorithm) {
+			incremental = false;
+		}
 	}
 
 	struct timespec beg = time_now();
 
-	zone_tree_sorted2rr_it_t it = { 0 };
-	ret = zone_tree_sorted2rr_it_begin(contents->nodes, contents->nsec3_nodes, &it);
-	bool is_apex = true;
-
-	while (!zone_tree_sorted2rr_it_finished(&it) && ret == KNOT_EOK) {
-		knot_rrset_t rr = zone_tree_sorted2rr_it_val(&it);
-		if (is_apex && !knot_dname_is_equal(rr.owner, contents->apex->owner)) {
-			is_apex = false;
+	if (incremental) {
+		zone_update_it_t it = { 0 };
+		ret = zone_update_it_begin(&it, update, UPDATE_IT_BOTH | UPDATE_IT_FULL_RRS);
+		while (ret == KNOT_EOK && !zone_update_it_finished(&it)) {
+			knot_rrset_t *rr = zone_update_it_val(&it);
+			ret = digest_rrset(rr, zone_update_it_apex(&it), !zone_update_it_addition(&it), dctx, &ctx);
+			zone_update_it_next(&it);
+		}
+		ret = zone_update_it_free(&it, ret);
+	} else {
+		if (contents == NULL) {
+			contents = update->new_cont;
 		}
 
-		ret = digest_rrset(&rr, is_apex, &ctx);
-		zone_tree_sorted2rr_it_next(&it);
-	}
-	zone_tree_sorted2rr_it_free(&it);
+		zone_tree_sorted2rr_it_t it = { 0 };
+		ret = zone_tree_sorted2rr_it_begin(contents->nodes, contents->nsec3_nodes, &it);
+		bool is_apex = true;
 
-	dnssec_binary_t res = { 0 };
-	if (ret == KNOT_EOK) {
-		ret = dnssec_digest_finish(ctx.digest_ctx, &res);
-	} else {
-		dnssec_digest_clear(ctx.digest_ctx);
+		while (!zone_tree_sorted2rr_it_finished(&it) && ret == KNOT_EOK) {
+			knot_rrset_t rr = zone_tree_sorted2rr_it_val(&it);
+			if (is_apex && !knot_dname_is_equal(rr.owner, contents->apex->owner)) {
+				is_apex = false;
+			}
+
+			ret = digest_rrset(&rr, is_apex, false, dctx, &ctx);
+			zone_tree_sorted2rr_it_next(&it);
+		}
+		zone_tree_sorted2rr_it_free(&it);
 	}
+
+	if (ret != KNOT_EOK) {
+		zone_contents_digest_clear(dctx);
+		free(ctx.buf);
+		return ret;
+	}
+
+	if (scheme == ZONEMD_SCHEME_SIMPLE) {
+		ret = dnssec_digest_finish2(dctx->ctx, out);
+		dctx->ctx = NULL;
+	} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
+		ret = zis2_tree_hash(dctx->ctx, hash_cb, NULL, out);
+		snprintf(meminfo, 256, ", memory %zu B", zis2_tree_alloc_size(dctx->ctx));
+	} else {
+		assert(0);
+		ret = KNOT_EINVAL;
+	}
+finish:
 	free(ctx.buf);
-	*out_digest = res.data;
-	*out_size = res.size;
 
 	struct timespec end = time_now();
 	*duration = time_diff_ms(&beg, &end);
-	meminfo[0] = '\0';
 
 	return ret;
 }
 
-static int verify_zonemd(const knot_rdata_t *zonemd, const zone_contents_t *contents,
-                         bool ignore_dnssec,
+static int verify_zonemd(const knot_rdata_t *zonemd, zone_contents_t *contents,
+                         zone_update_t *update, bool ignore_dnssec, bool validate,
                          double *duration, char meminfo[256])
 {
-	uint8_t *computed = NULL;
-	size_t comp_size = 0;
-	int ret = zone_contents_digest(contents, knot_zonemd_algorithm(zonemd),
-	                               ignore_dnssec,
-	                               duration, meminfo,
-	                               &computed, &comp_size);
+	uint8_t alg = knot_zonemd_algorithm(zonemd);
+	uint8_t scheme = knot_zonemd_scheme(zonemd);
+	size_t len = dnssec_digest_length(alg);
+	uint8_t computed[len];
+	int ret = zone_contents_digest(contents, update, alg, scheme, ignore_dnssec,
+	                               validate, duration, meminfo, computed);
 	if (ret != KNOT_EOK) {
 		return ret;
 	}
-	assert(computed);
 
-	if (comp_size != knot_zonemd_digest_size(zonemd)) {
+	if (len != knot_zonemd_digest_size(zonemd)) {
 		ret = KNOT_EFEWDATA;
-	} else if (memcmp(knot_zonemd_digest(zonemd), computed, comp_size) != 0) {
+	} else if (memcmp(knot_zonemd_digest(zonemd), computed, len) != 0) {
 		ret = KNOT_EMALF;
 	}
-	free(computed);
 	return ret;
 }
 
@@ -179,7 +263,7 @@ static bool all_zero(const uint8_t * const str, const size_t len)
 	return true;
 }
 
-bool zone_contents_digest_exists(const zone_contents_t *contents, int alg)
+bool zone_contents_digest_exists(const zone_contents_t *contents, int alg, int scheme)
 {
 	if (alg == 0) {
 		return true;
@@ -191,7 +275,8 @@ bool zone_contents_digest_exists(const zone_contents_t *contents, int alg)
 		return (zonemd == NULL || zonemd->count == 0);
 	}
 
-	if (zonemd == NULL || zonemd->count != 1 || knot_zonemd_algorithm(zonemd->rdata) != alg) {
+	if (zonemd == NULL || zonemd->count != 1 || knot_zonemd_algorithm(zonemd->rdata) != alg ||
+	    knot_zonemd_scheme(zonemd->rdata) != scheme) {
 		return false;
 	}
 
@@ -224,22 +309,24 @@ static bool check_duplicate_schalg(const knot_rdataset_t *zonemd, int check_upto
 	return true;
 }
 
-int zone_contents_digest_verify(const zone_contents_t *contents, bool ignore_dnssec)
+int zone_contents_digest_verify(zone_contents_t *contents, struct zone_update *update, bool ignore_dnssec)
 {
-	if (contents == NULL) {
-		return KNOT_EEMPTYZONE;
+	if ((contents == NULL) == (update == NULL)) {
+		return KNOT_EINVAL;
 	}
 
-	knot_rdataset_t *zonemd = node_rdataset(contents->apex, KNOT_RRTYPE_ZONEMD);
+	const zone_contents_t *relevant = (contents == NULL ? update->new_cont : contents);
+
+	knot_rdataset_t *zonemd = node_rdataset(relevant->apex, KNOT_RRTYPE_ZONEMD);
 	if (zonemd == NULL) {
 		return KNOT_ENOENT;
 	}
 
-	uint32_t soa_serial = zone_contents_serial(contents);
+	uint32_t soa_serial = zone_contents_serial(relevant);
 
 	knot_rdata_t *rr = zonemd->rdata, *supported = NULL;
 	for (int i = 0; i < zonemd->count; i++) {
-		if (knot_zonemd_scheme(rr) == KNOT_ZONEMD_SCHEME_SIMPLE &&
+		if (supported_zonemd(rr) &&
 		    knot_zonemd_digest_size(rr) > 0 &&
 		    knot_zonemd_soa_serial(rr) == soa_serial) {
 			supported = rr;
@@ -253,9 +340,10 @@ int zone_contents_digest_verify(const zone_contents_t *contents, bool ignore_dns
 
 	double duration = 0.0;
 	char meminfo[256] = { 0 };
+	const knot_dname_t *zname = (contents == NULL ? update->zone->name : contents->apex->owner);
 
-	int ret = supported == NULL ? KNOT_ENOTSUP : verify_zonemd(supported, contents, ignore_dnssec, &duration, meminfo);
-	log_zone_debug(contents->apex->owner, "ZONEMD verified in %.02f seconds%s (%s)", duration / 1000.0, meminfo, knot_strerror(ret));
+	int ret = supported == NULL ? KNOT_ENOTSUP : verify_zonemd(supported, contents, update, ignore_dnssec, true, &duration, meminfo);
+	log_zone_debug(zname, "ZONEMD verified in %.02f seconds%s (%s)", duration / 1000.0, meminfo, knot_strerror(ret));
 	return ret;
 }
 
@@ -265,7 +353,7 @@ static ptrdiff_t zonemd_hash_offs(void)
 	return knot_zonemd_digest(&fake) - fake.data;
 }
 
-int zone_update_add_digest(struct zone_update *update, int algorithm, bool placeholder)
+int zone_update_add_digest(struct zone_update *update, int algorithm, int scheme, bool placeholder)
 {
 	if (update == NULL) {
 		return KNOT_EINVAL;
@@ -274,8 +362,8 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 	double duration = 0.0;
 	char meminfo[256] = { 0 };
 
-	uint8_t zero = 0, *digest = &zero;
-	size_t dsize = sizeof(zero);
+	size_t dsize = dnssec_digest_length(algorithm);
+	uint8_t digest[dsize];
 
 	knot_rrset_t exists = node_rrset(update->new_cont->apex, KNOT_RRTYPE_ZONEMD);
 	if (algorithm == ZONE_DIGEST_REMOVE) {
@@ -284,11 +372,13 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 	if (placeholder) {
 		if (!knot_rrset_empty(&exists) &&
 		    !check_duplicate_schalg(&exists.rrs, exists.rrs.count,
-		                            KNOT_ZONEMD_SCHEME_SIMPLE, algorithm)) {
+		                            scheme, algorithm)) {
 			return KNOT_EOK;
 		}
+		dsize = 1;
+		digest[0] = 0;
 	} else {
-		int ret = zone_contents_digest(update->new_cont, algorithm, false, &duration, meminfo, &digest, &dsize);
+		int ret = zone_contents_digest(NULL, update, algorithm, scheme, false, false, &duration, meminfo, digest);
 		log_zone_debug(update->zone->name, "ZONEMD computed in %.02f seconds%s (%s)", duration / 1000.0, meminfo, knot_strerror(ret));
 		if (ret != KNOT_EOK) {
 			return ret;
@@ -296,9 +386,6 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 
 		ret = zone_update_remove(update, &exists);
 		if (ret != KNOT_EOK && ret != KNOT_ENOENT) {
-			if (digest != &zero) {
-				free(digest);
-			}
 			return ret;
 		}
 	}
@@ -308,14 +395,10 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 	uint8_t rdata[zonemd_hash_offs() + dsize], buf[KNOT_RRSET_STATIC_BUFSIZE(sizeof(rdata))];
 	wire_ctx_t wire = wire_ctx_init(rdata, sizeof(rdata));
 	wire_ctx_write_u32(&wire, knot_soa_serial(soa.rrs.rdata));
-	wire_ctx_write_u8(&wire, KNOT_ZONEMD_SCHEME_SIMPLE);
+	wire_ctx_write_u8(&wire, scheme);
 	wire_ctx_write_u8(&wire, algorithm);
 	wire_ctx_write(&wire, digest, dsize);
 	assert(wire.error == KNOT_EOK && wire_ctx_available(&wire) == 0);
-
-	if (digest != &zero) {
-		free(digest);
-	}
 
 	return zone_update_add(update, knot_rrset_static(buf, sizeof(buf), update->new_cont->apex->owner,
 	                               KNOT_RRTYPE_ZONEMD, soa.ttl, rdata, sizeof(rdata), false));

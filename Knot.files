@@ -189,6 +189,8 @@ src/contrib/url-parser/url_parser.h
 src/contrib/vpool/vpool.c
 src/contrib/vpool/vpool.h
 src/contrib/wire_ctx.h
+src/contrib/zis2_tree.c
+src/contrib/zis2_tree.h
 src/knot/catalog/catalog_db.c
 src/knot/catalog/catalog_db.h
 src/knot/catalog/catalog_update.c
@@ -711,6 +713,7 @@ tests/contrib/test_strtonum.c
 tests/contrib/test_time.c
 tests/contrib/test_toeplitz.c
 tests/contrib/test_wire_ctx.c
+tests/contrib/test_zis2_tree.c
 tests/knot/test_acl.c
 tests/knot/test_changeset.c
 tests/knot/test_conf.c
