@@ -33,13 +33,6 @@ typedef struct zone_update {
 	dnssec_validation_hint_t validation_hint;
 } zone_update_t;
 
-typedef struct {
-	zone_update_t *update;          /*!< The update we're iterating over. */
-	zone_tree_it_t tree_it;         /*!< Iterator for the new zone. */
-	const zone_node_t *cur_node;    /*!< Current node in the new zone. */
-	bool nsec3;                     /*!< Set when we're using the NSEC3 node tree. */
-} zone_update_iter_t;
-
 typedef enum {
 	// Mutually exclusive flags
 	UPDATE_FULL           = 1 << 0, /*!< Replace the old zone by a complete new one. */
@@ -57,6 +50,30 @@ typedef enum {
 	UPDATE_EVOK           = 1 << 12, /*!< External validation accepted the update. */
 	UPDATE_DIFF_NOSEMCHK  = 1 << 13, /*!< Diff: silently continue without ESEMCHECK if unchanged SOA serial.*/
 } zone_update_flags_t;
+
+typedef enum {
+	UPDATE_IT_REMOVALS  = 0,
+	UPDATE_IT_ADDITIONS = 1,
+	UPDATE_IT_BOTH      = 2,
+	UPDATE_IT_NEWZONE   = 3,
+
+	UPDATE_IT_FULL_RRS  = 0x10,
+} zone_update_what_t;
+
+typedef struct zone_update_it {
+	zone_update_t *update;          /*!< The update being iterated. */
+	zone_tree_it_t tree_it;         /*!< Iterator for the diff trees. */
+	zone_update_what_t what;        /*!< What part is being iterated. */
+	bool have_soa_first;            /*!< Iteration just started with introducing SOA as first.*/
+	bool subtract_counterpart;      /*!< Subtract counterpart RRsets upon iteration. */
+	bool full_rrs;                  /*!< If a RRset is partially changed, return its full removal and full addition instead of diff. */
+	int node_pos;                   /*!< Index of current RRset in current node. */
+	knot_rrset_t cur_rr;            /*!< Current RRset. */
+	knot_rdataset_t buf;            /*!< Internal rdataset to be cleared. */
+	zone_diff_t diff;               /*!< Diff structure. */
+	int *ret;                       /*!< Error code from internal operations. */
+	struct zone_update_it *next_it; /*!< Follow-up iterator. */
+} zone_update_it_t;
 
 /*!
  * \brief Inits given zone update structure, new memory context is created.
@@ -324,6 +341,51 @@ typedef int (*rrset_cb_t)(const knot_rrset_t *, void *);
  * \return KNOT_E* emitted by the callback or error in iteration.
  */
 int zone_update_foreach(zone_update_t *update, bool additions, rrset_cb_t cb, void *ctx);
+
+/*!
+ * \brief Initialize iteration over zone update added/removed RRsets.
+ *
+ * \param it          Iterator to be initialized.
+ * \param update      Zone update to iterate through.
+ * \param what        Iterate through removed/added/both RRsets.
+ * \param p_ret       Pointer to an error code filled in case of failure during iteration.
+ *
+ * \return KNOT_E*
+ */
+int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_update_what_t what, int *p_ret);
+
+/*!
+ * \brief Return true if the iteration is finished.
+ */
+bool zone_update_it_finished(zone_update_it_t *it);
+
+/*!
+ * \brief Return current RRset being iterated at.
+ */
+knot_rrset_t *zone_update_it_val(zone_update_it_t *it);
+
+/*!
+ * \brief The iterator points at some RRset in zone apex.
+ */
+bool zone_update_it_apex(zone_update_it_t *it);
+
+/*!
+ * \brief Currently iterating through additions.
+ */
+inline static bool zone_update_it_addition(zone_update_it_t *it)
+{
+	return it->what == UPDATE_IT_ADDITIONS || it->what == UPDATE_IT_NEWZONE;
+}
+
+/*!
+ * \brief Advance the iterator by one RRset forward.
+ */
+void zone_update_it_next(zone_update_it_t *it);
+
+/*!
+ * \brief Iterator destructor.
+ */
+void zone_update_it_free(zone_update_it_t *it);
 
 /*!
  * \brief Return whether apex DNSKEY, CDNSKEY, or CDS is updated.
