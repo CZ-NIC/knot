@@ -11,6 +11,7 @@ __all__ = [
     "redis",
     "response",
     "server",
+    "syscalls",
     "test",
     "update",
     "utils",
