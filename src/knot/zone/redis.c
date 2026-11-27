@@ -10,6 +10,7 @@
 #include "knot/zone/contents.h"
 
 #ifdef ENABLE_REDIS
+#include "contrib/conn_pool.h"
 #include "contrib/openbsd/strlcpy.h"
 #include "knot/common/hiredis.h"
 
@@ -58,6 +59,11 @@ bool zone_redis_ping(struct redisContext *ctx)
 	freeReplyObject(reply);
 
 	return res;
+}
+
+bool zone_redis_disconnected(struct redisContext *ctx)
+{
+	return (ctx == NULL || ctx->err != REDIS_OK || conn_pool_invalid_cb_dflt(ctx->fd));
 }
 
 int zone_redis_role(struct redisContext *ctx)
@@ -485,6 +491,11 @@ void zone_redis_disconnect(struct redisContext *ctx, bool pool_save)
 bool zone_redis_ping(struct redisContext *ctx)
 {
 	return false;
+}
+
+bool zone_redis_disconnected(struct redisContext *ctx)
+{
+	return true;
 }
 
 int zone_redis_role(struct redisContext *ctx)

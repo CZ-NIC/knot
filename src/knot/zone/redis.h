@@ -46,6 +46,11 @@ void zone_redis_disconnect(struct redisContext *ctx, bool pool_save);
 bool zone_redis_ping(struct redisContext *ctx);
 
 /*!
+ * \brief Return true if the connection is known to have died.
+ */
+bool zone_redis_disconnected(struct redisContext *ctx);
+
+/*!
  * \brief Check the connected DB role.
  *
  * \retval -1	Error
