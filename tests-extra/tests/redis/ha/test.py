@@ -21,6 +21,7 @@ t.link(zones, slave2)
 
 freeze_kill = random.choice([True, False])
 tls = random.choice([True, False])
+detail_log("----- SCENARIO: freeze_kill: %s tls: %s" % (freeze_kill, tls))
 redis_sentinel = t.backend("redis", tls=tls)
 redis_master = t.backend("redis", tls=tls)
 redis_slave1 = t.backend("redis", tls=tls)
