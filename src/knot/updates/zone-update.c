@@ -382,7 +382,7 @@ const knot_rdataset_t *zone_update_to(zone_update_t *update)
 		const zone_node_t *apex = update->new_cont->apex;
 		return node_rdataset(apex, KNOT_RRTYPE_SOA);
 	} else {
-		if (update->change.soa_to == NULL) {
+		if (update->change.soa_to == NULL || changeset_to(&update->change) == changeset_from(&update->change)) {
 			return NULL;
 		}
 		return &update->change.soa_to->rrs;
@@ -633,16 +633,6 @@ static int update_chset_step(const knot_rrset_t *rrset, bool addition, void *ctx
 int zone_update_apply_changeset(zone_update_t *update, const changeset_t *changes)
 {
 	return changeset_walk(changes, update_chset_step, update);
-}
-
-int zone_update_apply_changeset_reverse(zone_update_t *update, const changeset_t *changes)
-{
-	changeset_t reverse;
-	reverse.remove = changes->add;
-	reverse.add = changes->remove;
-	reverse.soa_from = changes->soa_to;
-	reverse.soa_to = changes->soa_from;
-	return zone_update_apply_changeset(update, &reverse);
 }
 
 int zone_update_set_soa(zone_update_t *update, uint32_t new_serial, bool semcheck)
@@ -1454,87 +1444,3 @@ bool zone_update_changes_dnskey(zone_update_t *update)
 	}
 }
 
-static bool soa_differs_just_serial(const knot_rrset_t *soa1, const knot_rrset_t *soa2)
-{
-	return soa1 != NULL && soa2 != NULL && soa1->rrs.count == 1 && soa2->rrs.count == 1 &&
-	       knot_dname_is_equal(knot_soa_primary(soa1->rrs.rdata), knot_soa_primary(soa2->rrs.rdata)) &&
-	       knot_dname_is_equal(knot_soa_mailbox(soa1->rrs.rdata), knot_soa_mailbox(soa2->rrs.rdata)) &&
-	       knot_soa_refresh(soa1->rrs.rdata) == knot_soa_refresh(soa2->rrs.rdata) &&
-	       knot_soa_retry(soa1->rrs.rdata)   == knot_soa_retry(soa2->rrs.rdata) &&
-	       knot_soa_minimum(soa1->rrs.rdata) == knot_soa_minimum(soa2->rrs.rdata) &&
-	       knot_soa_expire(soa1->rrs.rdata)  == knot_soa_expire(soa2->rrs.rdata);
-}
-
-static int diff_just_ser_cb(const knot_rrset_t *rr, void *ctx)
-{
-	bool ignore_zonemd = *((bool *)ctx);
-	if (rr->type == KNOT_RRTYPE_SOA || (ignore_zonemd && rr->type == KNOT_RRTYPE_ZONEMD)) {
-		return KNOT_EOK;
-	}
-	if (rr->type != KNOT_RRTYPE_RRSIG) {
-		return 1;
-	}
-	knot_rdata_t *rd = rr->rrs.rdata;
-	for (int i = 0; i < rr->rrs.count; i++) {
-		uint16_t type = knot_rrsig_type_covered(rd);
-		if (type != KNOT_RRTYPE_SOA && (!ignore_zonemd || type != KNOT_RRTYPE_ZONEMD)) {
-			return 1;
-		}
-		rd = knot_rdataset_next(rd);
-	}
-	return KNOT_EOK;
-}
-
-int zone_update_differs_just_serial(zone_update_t *update, bool ignore_zonemd)
-{
-	int ret = zone_update_foreach(update, false, diff_just_ser_cb, &ignore_zonemd);
-	if (ret == KNOT_EOK) {
-		ret = zone_update_foreach(update, true, diff_just_ser_cb, &ignore_zonemd);
-	}
-	if (ret != KNOT_EOK || (update->flags & UPDATE_FULL)) {
-		return ret;
-	}
-	if (!(update->flags & UPDATE_NO_CHSET)) {
-		return soa_differs_just_serial(update->change.soa_from, update->change.soa_to) ? KNOT_EOK : 1;
-	}
-	knot_rrset_t soa1 = node_rrset(binode_counterpart(update->new_cont->apex), KNOT_RRTYPE_SOA);
-	knot_rrset_t soa2 = node_rrset(update->new_cont->apex, KNOT_RRTYPE_SOA);
-	return soa_differs_just_serial(&soa1, &soa2) ? KNOT_EOK : 1;
-}
-
-static int ch_rem_cb(const knot_rrset_t *rr, void *ctx)
-{
-	return changeset_add_removal(ctx, rr, 0);
-}
-
-static int ch_add_cb(const knot_rrset_t *rr, void *ctx)
-{
-	return changeset_add_addition(ctx, rr, 0);
-}
-
-int zone_update_to_changeset(zone_update_t *update, changeset_t **ch)
-{
-	if (update == NULL || ch == NULL || (update->flags & UPDATE_FULL)) {
-		return KNOT_EINVAL;
-	}
-
-	if (!(update->flags & UPDATE_NO_CHSET)) {
-		*ch = changeset_clone(&update->change);
-		return *ch == NULL ? KNOT_ENOMEM : KNOT_EOK;
-	}
-
-	*ch = changeset_new(update->zone->name);
-	if (*ch == NULL) {
-		return KNOT_ENOMEM;
-	}
-
-	int ret = zone_update_foreach(update, false, ch_rem_cb, *ch);
-	if (ret == KNOT_EOK) {
-		ret = zone_update_foreach(update, true, ch_add_cb, *ch);
-	}
-	if (ret != KNOT_EOK) {
-		changeset_free(*ch);
-		*ch = NULL;
-	}
-	return ret;
-}

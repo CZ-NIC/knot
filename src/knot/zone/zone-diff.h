@@ -11,6 +11,8 @@
 
 /*!
  * \brief Create diff between two zone trees.
+ *
+ * \note The resulting changeset must be eventually freed even if error code returned.
  * */
 int zone_contents_diff(const zone_contents_t *zone1, const zone_contents_t *zone2,
                        changeset_t *changeset, zone_skip_t *skip);
