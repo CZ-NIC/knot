@@ -66,7 +66,8 @@ void knot_tls_req_ctx_maint(knot_tls_req_ctx_t *ctx, struct knot_request *r)
 			log_debug(TLS_LOG_PREFIX ", storing session %p, lifetime %u",
 			          sessticket, ctx->conn->ticket_lifetime);
 			intptr_t tofree = conn_pool_put(global_sessticket_pool, &r->source,
-			                                &r->remote, NULL, ctx->conn->ticket_lifetime,
+			                                &r->remote, NULL,
+			                                knot_time() + ctx->conn->ticket_lifetime,
 			                                (intptr_t)sessticket);
 			global_sessticket_pool->close_cb(tofree);
 		}
