@@ -156,6 +156,11 @@ bool rdb_ping(redisContext *rdb)
 	return false;
 }
 
+bool rdb_disconnected(redisContext *rdb)
+{
+	return true;
+}
+
 int rdb_role(redisContext *rdb)
 {
 	return -1;
