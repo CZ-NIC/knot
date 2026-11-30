@@ -24,6 +24,11 @@ const conn_pool_fd_t CONN_POOL_FD_INVALID = -1;
 
 static conn_pool_fd_t pool_pop(conn_pool_t *pool, size_t i);
 
+static bool expired(knot_time_t expiry, knot_time_t now)
+{
+	return knot_time_cmp(expiry - 1, now) < 0;
+}
+
 /*!
  * \brief Try to get an open connection that is expired.
  *
@@ -48,7 +53,7 @@ static conn_pool_fd_t get_old(conn_pool_t *pool,
 
 	for (size_t i = 0; i < pool->capacity; i++) {
 		knot_time_t la = pool->conns[i].expire;
-		if (fd == CONN_POOL_FD_INVALID && knot_time_cmp(la, now) < 0) {
+		if (fd == CONN_POOL_FD_INVALID && expired(la, now)) {
 			fd = pool_pop(pool, i);
 		} else if (knot_time_cmp(la, *next_oldest) < 0) {
 			*next_oldest = la;
@@ -192,7 +197,7 @@ conn_pool_fd_t conn_pool_get(conn_pool_t *pool,
 			fd = pool_pop(pool, i);
 
 			// NOTE: here calling invalid_cb() and close_cb() callbacks within locked pool->mutex. Ensure that your routines in those callbacks are in practice instant!
-			if (knot_time_cmp(i_expire, now) < 0 || (pool->invalid_cb != NULL && pool->invalid_cb(fd))) {
+			if (expired(i_expire, now) || (pool->invalid_cb != NULL && pool->invalid_cb(fd))) {
 				pool->close_cb(fd);
 				fd = CONN_POOL_FD_INVALID;
 			} else {
