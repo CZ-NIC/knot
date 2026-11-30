@@ -160,6 +160,13 @@ static const knot_lookup_t zone_digest[] = {
 	{ 0, NULL }
 };
 
+static const knot_lookup_t zonemd_scheme[] = {
+	{ ZONEMD_SCHEME_SIMPLE,  "simple" },
+	{ ZONEMD_SCHEME_MERKLE3, "merkle3" },
+	{ 0, NULL }
+};
+
+
 static const knot_lookup_t journal_content[] = {
 	{ JOURNAL_CONTENT_NONE,    "none" },
 	{ JOURNAL_CONTENT_CHANGES, "changes" },
@@ -540,6 +547,7 @@ static const yp_item_t desc_external[] = {
 	{ C_SERIAL_MODULO,       YP_TSTR,  YP_VSTR = { "0/1" }, YP_FNONE, { check_modulo_shift } }, \
 	{ C_ZONEMD_GENERATE,     YP_TOPT,  YP_VOPT = { zone_digest, ZONE_DIGEST_NONE }, FLAGS }, \
 	{ C_ZONEMD_VERIFY,       YP_TBOOL, YP_VNONE, FLAGS }, \
+	{ C_ZONEMD_SCHEME,       YP_TOPT,  YP_VOPT = { zonemd_scheme, ZONEMD_SCHEME_SIMPLE }, FLAGS }, \
 	{ C_REFRESH_JITTER,      YP_TINT,  YP_VINT = { 0, UINT32_MAX, 0, YP_STIME | YP_SPERCENT } }, \
 	{ C_REFRESH_MIN_INTERVAL,YP_TINT,  YP_VINT = { 2, UINT32_MAX, 2, YP_STIME } }, \
 	{ C_REFRESH_MAX_INTERVAL,YP_TINT,  YP_VINT = { 2, UINT32_MAX, UINT32_MAX, YP_STIME } }, \

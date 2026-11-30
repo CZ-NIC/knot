@@ -1002,7 +1002,7 @@ int zone_update_verify_digest(conf_t *conf, zone_update_t *update)
 	}
 	val = conf_zone_get(conf, C_DNSSEC_SIGNING, update->zone->name);
 
-	int ret = zone_contents_digest_verify(update->new_cont, conf_bool(&val));
+	int ret = zone_contents_digest_verify(NULL, update, conf_bool(&val));
 	if (ret != KNOT_EOK) {
 		log_zone_error(update->zone->name, "ZONEMD, verification failed (%s)",
 		               knot_strerror(ret));

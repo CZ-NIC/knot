@@ -95,7 +95,7 @@ static int digest_rrset(knot_rrset_t *rrset, bool is_apex, bool remove, zone_con
 	dnssec_binary_t bufbin = { ret, ctx->buf };
 	if (dctx->scheme == ZONEMD_SCHEME_SIMPLE) {
 		return dnssec_digest(dctx->ctx, &bufbin);
-	} else if (ctx->scheme == ZONEMD_SCHEME_MERKLE3) {
+	} else if (dctx->scheme == ZONEMD_SCHEME_MERKLE3) {
 		uint8_t rrhash[dnssec_digest_length(dctx->algorithm)];
 		ret = dnssec_digest_fast(dctx->algorithm, &bufbin, rrhash);
 		if (ret == KNOT_EOK && remove) {
@@ -111,7 +111,7 @@ static int digest_rrset(knot_rrset_t *rrset, bool is_apex, bool remove, zone_con
 }
 
 int zone_contents_digest(zone_contents_t *contents,
-                         zone_update_t *update,
+                         struct zone_update *update,
                          int algorithm, int scheme,
                          bool ignore_dnssec, bool validate,
                          uint8_t *out)
@@ -156,6 +156,10 @@ int zone_contents_digest(zone_contents_t *contents,
 		}
 		ret = zone_update_it_free(&it, ret);
 	} else {
+		if (contents == NULL) {
+			contents = update->new_cont;
+		}
+
 		zone_tree_sorted2rr_it_t it = { 0 };
 		ret = zone_tree_sorted2rr_it_begin(contents->nodes, contents->nsec3_nodes, &it);
 		bool is_apex = true;
@@ -195,24 +199,25 @@ int zone_contents_digest(zone_contents_t *contents,
 	return ret;
 }
 
-static int verify_zonemd(const knot_rdata_t *zonemd, const zone_contents_t *contents,
-                         bool ignore_dnssec)
+static int verify_zonemd(const knot_rdata_t *zonemd, zone_contents_t *contents,
+                         zone_update_t *update, bool ignore_dnssec, bool validate)
 {
-	uint8_t *computed = NULL;
-	size_t comp_size = 0;
-	int ret = zone_contents_digest(contents, knot_zonemd_algorithm(zonemd),
-	                               ignore_dnssec, &computed, &comp_size);
+	uint8_t alg = knot_zonemd_algorithm(zonemd);
+	uint8_t scheme = knot_zonemd_scheme(zonemd);
+	size_t len = dnssec_digest_length(alg);
+	uint8_t computed[len];
+	int ret = zone_contents_digest(contents, update, alg, scheme, ignore_dnssec,
+	                               validate, computed);
 	if (ret != KNOT_EOK) {
 		return ret;
 	}
 	assert(computed);
 
-	if (comp_size != knot_zonemd_digest_size(zonemd)) {
+	if (len != knot_zonemd_digest_size(zonemd)) {
 		ret = KNOT_EFEWDATA;
-	} else if (memcmp(knot_zonemd_digest(zonemd), computed, comp_size) != 0) {
+	} else if (memcmp(knot_zonemd_digest(zonemd), computed, len) != 0) {
 		ret = KNOT_EMALF;
 	}
-	free(computed);
 	return ret;
 }
 
@@ -271,7 +276,7 @@ static bool check_duplicate_schalg(const knot_rdataset_t *zonemd, int check_upto
 	return true;
 }
 
-int zone_contents_digest_verify(const zone_contents_t *contents, bool ignore_dnssec)
+int zone_contents_digest_verify(zone_contents_t *contents, struct zone_update *update, bool ignore_dnssec)
 {
 	if (contents == NULL) {
 		return KNOT_EEMPTYZONE;
@@ -298,7 +303,7 @@ int zone_contents_digest_verify(const zone_contents_t *contents, bool ignore_dns
 		rr = knot_rdataset_next(rr);
 	}
 
-	return supported == NULL ? KNOT_ENOTSUP : verify_zonemd(supported, contents, ignore_dnssec);
+	return supported == NULL ? KNOT_ENOTSUP : verify_zonemd(supported, contents, update, ignore_dnssec, true);
 }
 
 static ptrdiff_t zonemd_hash_offs(void)
@@ -307,14 +312,14 @@ static ptrdiff_t zonemd_hash_offs(void)
 	return knot_zonemd_digest(&fake) - fake.data;
 }
 
-int zone_update_add_digest(struct zone_update *update, int algorithm, bool placeholder)
+int zone_update_add_digest(struct zone_update *update, int algorithm, int scheme, bool placeholder)
 {
 	if (update == NULL) {
 		return KNOT_EINVAL;
 	}
 
-	uint8_t zero = 0, *digest = &zero;
-	size_t dsize = sizeof(zero);
+	size_t dsize = dnssec_digest_length(algorithm);
+	uint8_t digest[dsize];
 
 	knot_rrset_t exists = node_rrset(update->new_cont->apex, KNOT_RRTYPE_ZONEMD);
 	if (algorithm == ZONE_DIGEST_REMOVE) {
@@ -323,12 +328,14 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 	if (placeholder) {
 		if (!knot_rrset_empty(&exists) &&
 		    !check_duplicate_schalg(&exists.rrs, exists.rrs.count,
-		                            KNOT_ZONEMD_SCHEME_SIMPLE, algorithm)) {
+		                            scheme, algorithm)) {
 			return KNOT_EOK;
 		}
+		dsize = 1;
+		digest[0] = 0;
 	} else {
 		struct timespec beg = time_now();
-		int ret = zone_contents_digest(update->new_cont, algorithm, false, &digest, &dsize);
+		int ret = zone_contents_digest(NULL, update, algorithm, scheme, false, false, digest);
 
 		struct timespec end = time_now();
 
@@ -342,9 +349,6 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 
 		ret = zone_update_remove(update, &exists);
 		if (ret != KNOT_EOK && ret != KNOT_ENOENT) {
-			if (digest != &zero) {
-				free(digest);
-			}
 			return ret;
 		}
 	}
@@ -354,14 +358,10 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 	uint8_t rdata[zonemd_hash_offs() + dsize], buf[KNOT_RRSET_STATIC_BUFSIZE(sizeof(rdata))];
 	wire_ctx_t wire = wire_ctx_init(rdata, sizeof(rdata));
 	wire_ctx_write_u32(&wire, knot_soa_serial(soa.rrs.rdata));
-	wire_ctx_write_u8(&wire, KNOT_ZONEMD_SCHEME_SIMPLE);
+	wire_ctx_write_u8(&wire, scheme);
 	wire_ctx_write_u8(&wire, algorithm);
 	wire_ctx_write(&wire, digest, dsize);
 	assert(wire.error == KNOT_EOK && wire_ctx_available(&wire) == 0);
-
-	if (digest != &zero) {
-		free(digest);
-	}
 
 	return zone_update_add(update, knot_rrset_static(buf, sizeof(buf), update->new_cont->apex->owner,
 	                               KNOT_RRTYPE_ZONEMD, soa.ttl, rdata, sizeof(rdata), false));
