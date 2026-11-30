@@ -32,6 +32,11 @@ bool rdb_compatible(redisContext *rdb);
 bool rdb_ping(redisContext *rdb);
 
 /*!
+ * \brief Return true if the connection is known to have died.
+ */
+bool rdb_disconnected(redisContext *rdb);
+
+/*!
  * \brief Check the connected DB role.
  *
  * \retval -1	Error

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "contrib/rdb/common.h"
+#include "contrib/conn_pool.h"
 #include "contrib/openbsd/strlcpy.h"
 
 #ifdef ENABLE_REDIS
@@ -68,6 +69,11 @@ bool rdb_ping(redisContext *rdb)
 	freeReplyObject(reply);
 
 	return res;
+}
+
+bool rdb_disconnected(redisContext *rdb)
+{
+	return (rdb == NULL || rdb->err != REDIS_OK || conn_pool_invalid_cb_dflt(rdb->fd));
 }
 
 int rdb_role(redisContext *rdb)

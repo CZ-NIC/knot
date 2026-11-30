@@ -338,7 +338,10 @@ redisContext *rdb_connect(conf_t *conf, bool require_master, const char *info)
 		rdb = (void *)conn_pool_get(global_redis_pool, &addr, &addr, NULL);
 		if (rdb != NULL && (intptr_t)rdb != CONN_POOL_FD_INVALID) {
 			role = rdb_role(rdb);
-			if (!require_master || role == 0) {
+			if (role < 0) {
+				log_debug("rdb, failed to query, remote %s%s%.0u",
+				          addr_str, (port != 0 ? "@" : ""), port);
+			} else 	if (!require_master || role == 0) {
 				goto connected;
 			}
 			redisFree(rdb);
@@ -411,7 +414,7 @@ void rdb_disconnect(redisContext *rdb, bool pool_save)
 		if (sockaddr_set(&addr, AF_INET6, rdb->tcp.host, rdb->tcp.port) == KNOT_EOK ||
 		    sockaddr_set(&addr, AF_INET, rdb->tcp.host, rdb->tcp.port) == KNOT_EOK ||
 		    sockaddr_set(&addr, AF_UNIX, rdb->unix_sock.path, 0) == KNOT_EOK) {
-			rdb = (void *)conn_pool_put(global_redis_pool, &addr, &addr, NULL, (intptr_t)rdb);
+			rdb = (void *)conn_pool_put(global_redis_pool, &addr, &addr, NULL, 0, (intptr_t)rdb);
 		}
 	}
 

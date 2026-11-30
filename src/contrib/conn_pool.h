@@ -23,7 +23,7 @@ typedef struct {
 	struct sockaddr_storage dst;
 	char dev[IFNAMSIZ];
 	conn_pool_fd_t fd;
-	knot_time_t last_active;
+	knot_time_t expire;
 } conn_pool_memb_t;
 
 typedef struct {
@@ -47,7 +47,7 @@ extern conn_pool_t *global_redis_pool; // pool for connections to Redis database
  * \param capacity     Connection pool capacity (must be positive number).
  * \param timeout      Connection timeout (must be positive number).
  * \param close_cb     Callback for closing fd.
- * \param invalid_cb   Callback detecting if given fd is already unusable.
+ * \param invalid_cb   Callback detecting if given fd is already unusable (or NULL).
  *
  * \return Connection pool or NULL if error.
  */
@@ -103,6 +103,7 @@ conn_pool_fd_t conn_pool_get(conn_pool_t *pool,
  * \param src    Connestion source address.
  * \param dst    Connection destination adress.
  * \param dev    Connection source device binding, if any (can be NULL).
+ * \param expire Optional: expiration timestamp (unix, absolute).
  * \param fd     Connection file descriptor.
  *
  * \retval -1    If connection stored to free slot.
@@ -113,6 +114,7 @@ conn_pool_fd_t conn_pool_put(conn_pool_t *pool,
                              const struct sockaddr_storage *src,
                              const struct sockaddr_storage *dst,
                              const char *dev,
+                             knot_time_t expire,
                              conn_pool_fd_t fd);
 
 /*!
@@ -124,8 +126,3 @@ void conn_pool_close_cb_dflt(conn_pool_fd_t fd);
  * \brief Default invalidness callback detecting socket not ready to write.
  */
 bool conn_pool_invalid_cb_dflt(conn_pool_fd_t fd);
-
-/*!
- * \brief Default invalidness callback always reporting valid fd.
- */
-bool conn_pool_invalid_cb_allvalid(conn_pool_fd_t fd);
