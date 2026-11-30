@@ -53,7 +53,7 @@ static conn_pool_fd_t get_old(conn_pool_t *pool,
 
 	for (size_t i = 0; i < pool->capacity; i++) {
 		knot_time_t la = pool->conns[i].expire;
-		if (fd == CONN_POOL_FD_INVALID && expired(la, now)) {
+		if (fd == CONN_POOL_FD_INVALID && la != 0 && expired(la, now)) {
 			fd = pool_pop(pool, i);
 		} else if (knot_time_cmp(la, *next_oldest) < 0) {
 			*next_oldest = la;
