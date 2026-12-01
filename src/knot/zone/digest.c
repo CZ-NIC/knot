@@ -156,6 +156,16 @@ static int verify_zonemd(const knot_rdata_t *zonemd, const zone_contents_t *cont
 	return ret;
 }
 
+static bool all_zero(const uint8_t * const str, const size_t len)
+{
+	for (const uint8_t *p = str; p != str + len; p++) {
+		if (*p != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool zone_contents_digest_exists(const zone_contents_t *contents, int alg, bool no_verify,
                                  bool ignore_dnssec)
 {
@@ -170,6 +180,17 @@ bool zone_contents_digest_exists(const zone_contents_t *contents, int alg, bool 
 	}
 
 	if (zonemd == NULL || zonemd->count != 1 || knot_zonemd_algorithm(zonemd->rdata) != alg) {
+		return false;
+	}
+
+	if (knot_zonemd_soa_serial(zonemd->rdata) != zone_contents_serial(contents)) {
+		return false;
+	}
+
+	const uint8_t *d = knot_zonemd_digest(zonemd->rdata);
+	size_t ds = knot_zonemd_digest_size(zonemd->rdata);
+
+	if (ds != dnssec_digest_length(alg) || all_zero(d, ds)) {
 		return false;
 	}
 

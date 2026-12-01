@@ -102,6 +102,7 @@ int event_load(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 
 	val = conf_zone_get(conf, C_DNSSEC_SIGNING, zone->name);
 	bool dnssec_enable = (conf_bool(&val) && zone->cat_members == NULL), zu_from_zf_conts = false;
+	zone_contents_t *relevant = (zone->contents != NULL ? zone->contents : journal_conts);
 	bool do_diff = (zf_from == ZONEFILE_LOAD_DIFF || zf_from == ZONEFILE_LOAD_DIFSE);
 	zone_update_flags_t diffflag = 0;
 
@@ -237,7 +238,6 @@ zonefile_loaded:
 
 		// If configured and possible, fix the SOA serial of zonefile.
 		uint32_t serial = zone->zonefile.serial;
-		zone_contents_t *relevant = (zone->contents != NULL ? zone->contents : journal_conts);
 		if (zf_conts != NULL && zf_from == ZONEFILE_LOAD_DIFSE) {
 			uint32_t set = (relevant != NULL ?
 			               zone_contents_serial(relevant) :
@@ -427,10 +427,19 @@ load_end:
 			                 "IXFR after manual %s update", zone_src);
 		}
 	} else if (update_zonemd) {
-		/* Don't update ZONEMD if no change and ZONEMD is up-to-date.
-		 * If ZONEFILE_LOAD_DIFSE, the change is non-empty and ZONEMD
-		 * is directly updated without its verification. */
-		if (!zone_update_no_change(&up) || !zone_contents_digest_exists(up.new_cont, digest_alg, false, false)) {
+		// Update ZONEMD only if needed:
+		if ((up.flags & UPDATE_FULL) || relevant == NULL) {
+			// when changing stuff in zone file, the user is expected to bump SOA which invalidates ZONEMD
+			// when "incoming" no-DNSSEC ZONEMD doesn't match the signed content, it is the dnssec_enable case
+			// therefore we can believe that a ZONEMD matching metadata is valid
+			update_zonemd = !zone_contents_digest_exists(up.new_cont, digest_alg, true, false);
+		} else {
+			// no-change check ensures validity of previous ZONEMD
+			// except for config change (algorithm etc)
+			update_zonemd = !zone_update_no_change(&up) || !zone_contents_digest_exists(up.new_cont, digest_alg, true, false);
+		}
+
+		if (update_zonemd) {
 			if (zone_update_to(&up) == NULL || middle_serial == zone->zonefile.serial) {
 				ret = zone_update_increment_soa(&up, conf);
 			}
