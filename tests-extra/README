@@ -83,8 +83,3 @@ Tcpdump:
 --------
 
 $ sudo setcap "CAP_NET_RAW+ep" `which tcpdump`
-
-Usage:
-------
-
-$ ./runtests.sh

@@ -91,6 +91,43 @@ def log_environment(filename):
         lines = ["export %s=\"%s\"\n" % (k, v) for (k, v) in os.environ.items() if want_log(k)]
         log.writelines(lines)
 
+def have_ambient_caps():
+    try:
+        with open("/proc/self/status", "r", encoding='utf-8') as f:
+            for line in f:
+                if line.startswith("CapAmb:"):
+                    return int(line.split()[1], 16) != 0
+    except OSError:
+        pass
+    return False
+
+def reexec_with_caps(argv):
+    """Re-execute this script under xdp_setpriv so XDP tests get ambient caps."""
+    if have_ambient_caps():  # already re-executed
+        return
+
+    if not os.path.exists(params.xdp_setpriv_bin):
+        sys.exit("error: %s not found (see README, XDP section)" % params.xdp_setpriv_bin)
+    if not os.access(params.xdp_setpriv_bin, os.X_OK):
+        sys.exit("error: %s is not executable" % params.xdp_setpriv_bin)
+
+    cap_args = ["--inh-caps=" + params.xdp_runtests_caps, "--ambient-caps=" + params.xdp_runtests_caps]
+
+    # Run it for real: a missing setcap, a nosuid mount or a stripped xattr
+    # only shows up here as an EPERM or an empty CapAmb.
+    res = subprocess.run([params.xdp_setpriv_bin, *cap_args, "grep", "^CapAmb:", "/proc/self/status"],
+                         capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        sys.exit("error: %s cannot grant capabilities:\n  %s\n"
+                 "  Check: getcap %s (file caps present?)"
+                 % (params.xdp_setpriv_bin, (res.stderr or res.stdout).strip(), params.xdp_setpriv_bin))
+    fields = res.stdout.split()
+    if len(fields) < 2 or int(fields[1], 16) == 0:
+        sys.exit("error: %s ran but granted no ambient capabilities" % params.xdp_setpriv_bin)
+
+    print("Running with extra capabilities.", flush=True)
+    os.execv(params.xdp_setpriv_bin, [params.xdp_setpriv_bin, *cap_args, os.path.realpath(__file__), *argv])
+
 def parse_args(cmd_args):
     parser = argparse.ArgumentParser()
     parser.add_argument("-d", "--debug", dest="debug", action="store_true", \
@@ -436,6 +473,8 @@ def main(args):
     skip_cnt = 0
 
     included = parse_args(args)
+    if params.xdp:
+        reexec_with_caps(args)
 
     range_end = 2 if params.repeat == 0 else params.repeat + 1
     for n in range(1, range_end):
