@@ -49,6 +49,7 @@ namespaces = False
 xdp = False
 
 # Capabilities needed for XDP testing
+xdp_runtests_caps = "+sys_admin,+net_admin,+net_raw,+bpf,+sys_resource"
 xdp_knotd_caps = "+sys_admin,+net_admin,+net_raw,+ipc_lock,+sys_ptrace"
 xdp_lsof_caps = "+sys_ptrace,+dac_override"
 
