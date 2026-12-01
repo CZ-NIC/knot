@@ -461,10 +461,8 @@ load_end:
 		(void)snprintf(new_serial_str, sizeof(new_serial_str), " -> %u", new_serial);
 	}
 
-	/* Heursitsics: this catches most of the cases when the zone load doesn'T
-	 * introduce any change to zone contents and external validation is useless.
-	 */
-	if (!zone_journal_same_serial(up.zone, new_serial)) {
+	// Heuristics: on slave, only zone transfers are externally validated.
+	if (!zone_is_slave(conf, up.zone) && !zone_update_no_change(&up)) {
 		up.flags |= UPDATE_EVREQ;
 	}
 
