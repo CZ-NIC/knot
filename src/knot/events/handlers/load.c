@@ -443,22 +443,10 @@ load_end:
 		}
 	}
 
-	// bump the serial before zone_update_commit for the sake of logging and NOTIFY; TODO refactor serial handling and remove
-	if ((up.flags & (UPDATE_INCREMENTAL | UPDATE_HYBRID)) && zone_update_to(&up) == NULL && !zone_update_no_change(&up)) {
-		ret = zone_update_increment_soa(&up, conf);
-		if (ret != KNOT_EOK) {
-			goto cleanup;
-		}
-	}
-
-	uint32_t old_serial = 0, new_serial = zone_contents_serial(up.new_cont);
 	char old_serial_str[11] = "none", new_serial_str[15] = "";
 	if (old_contents_exist) {
-		old_serial = zone_contents_serial(zone->contents);
+		uint32_t old_serial = zone_contents_serial(zone->contents);
 		(void)snprintf(old_serial_str, sizeof(old_serial_str), "%u", old_serial);
-	}
-	if (new_serial != middle_serial) {
-		(void)snprintf(new_serial_str, sizeof(new_serial_str), " -> %u", new_serial);
 	}
 
 	// Heuristics: on slave, only zone transfers are externally validated.
@@ -470,6 +458,11 @@ load_end:
 	ret = zone_update_commit(conf, &up);
 	if (ret != KNOT_EOK) {
 		goto cleanup;
+	}
+
+	uint32_t new_serial = zone_contents_serial(zone->contents);
+	if (new_serial != middle_serial) {
+		(void)snprintf(new_serial_str, sizeof(new_serial_str), " -> %u", new_serial);
 	}
 
 	if (zf_from == ZONEFILE_LOAD_DIFF && *new_serial_str == '\0') {
