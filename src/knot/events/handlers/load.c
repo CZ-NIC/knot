@@ -432,11 +432,11 @@ load_end:
 			// when changing stuff in zone file, the user is expected to bump SOA which invalidates ZONEMD
 			// when "incoming" no-DNSSEC ZONEMD doesn't match the signed content, it is the dnssec_enable case
 			// therefore we can believe that a ZONEMD matching metadata is valid
-			update_zonemd = !zone_contents_digest_exists(up.new_cont, digest_alg, true, false);
+			update_zonemd = !zone_contents_digest_exists(up.new_cont, digest_alg);
 		} else {
 			// no-change check ensures validity of previous ZONEMD
 			// except for config change (algorithm etc)
-			update_zonemd = !zone_update_no_change(&up) || !zone_contents_digest_exists(up.new_cont, digest_alg, true, false);
+			update_zonemd = !zone_update_no_change(&up) || !zone_contents_digest_exists(up.new_cont, digest_alg);
 		}
 
 		if (update_zonemd) {

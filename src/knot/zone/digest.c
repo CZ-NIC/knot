@@ -166,8 +166,7 @@ static bool all_zero(const uint8_t * const str, const size_t len)
 	return true;
 }
 
-bool zone_contents_digest_exists(const zone_contents_t *contents, int alg, bool no_verify,
-                                 bool ignore_dnssec)
+bool zone_contents_digest_exists(const zone_contents_t *contents, int alg)
 {
 	if (alg == 0) {
 		return true;
@@ -194,11 +193,7 @@ bool zone_contents_digest_exists(const zone_contents_t *contents, int alg, bool 
 		return false;
 	}
 
-	if (no_verify) {
-		return true;
-	}
-
-	return verify_zonemd(zonemd->rdata, contents, ignore_dnssec) == KNOT_EOK;
+	return true;
 }
 
 static bool check_duplicate_schalg(const knot_rdataset_t *zonemd, int check_upto,
