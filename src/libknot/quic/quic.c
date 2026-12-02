@@ -706,8 +706,10 @@ int knot_quic_handle(knot_quic_table_t *table, knot_quic_reply_t *reply,
 			if (ret != 0) {
 				header.token = NULL;
 				header.tokenlen = 0;
-				ret = -QUIC_SEND_INVALID_TOKEN;
-				goto finish;
+				if (retry_token || quic_require_retry(table)) {
+					ret = (retry_token ? -QUIC_SEND_INVALID_TOKEN : -QUIC_SEND_RETRY);
+					goto finish;
+				}
 			}
 		} else {
 			memcpy(&odcid, &dcid, sizeof(odcid));
