@@ -46,6 +46,30 @@ LIBC = None
 log = None
 outs_dir = None
 
+class ColorFormatter(logging.Formatter):
+    COLORS = {
+        "OK": "\033[32m",
+        "SKIPPED": "\033[33m",
+        "MISSING": "\033[33m",
+        "FAILED": "\033[1;31m",
+        "EXCEPTION": "\033[31m",
+        "INTERRUPTED": "\033[31m",
+        "SUCCESS": "\033[32m",
+    }
+    DIM = "\033[2m"
+    RESET = "\033[0m"
+
+    def format(self, record):
+        msg = super().format(record)
+        if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+            return msg
+        # Has to match the duration at the end of the line to dim, e.g. " (0.1 s)" or " (12.3 s)".
+        msg = re.sub(r" \(\d+(?:\.\d+)? s\)$", lambda m: f"{self.DIM}{m.group(0)}{self.RESET}", msg)
+
+        for word, color in self.COLORS.items():
+            msg = re.sub(rf"\b{word}\b", f"{color}{word}{self.RESET}", msg)
+        return msg
+
 def nothing():
     pass
 
@@ -70,10 +94,11 @@ def save_traceback(outdir, exc):
 def create_log(logger, filename="", level=logging.NOTSET):
     if filename:
         handler = logging.FileHandler(filename)
+        formatter = logging.Formatter('%(asctime)s# %(message)s', "%H:%M:%S")
     else:
         handler = logging.StreamHandler()
+        formatter = ColorFormatter('%(asctime)s# %(message)s', "%H:%M:%S")
     handler.setLevel(level)
-    formatter = logging.Formatter('%(asctime)s# %(message)s', "%H:%M:%S")
     handler.setFormatter(formatter)
     logger.addHandler(handler)
     return handler
@@ -230,7 +255,7 @@ class CaseReport:
 
     def _duration(self):
         duration = time.time() - self.start_time
-        return f" ({duration:.1f} s)"
+        return f"  ({duration:.1f} s)"
 
     def _print(self, func, msg):
         progress_print(self.done.value, self.print_lock, func, self.err_label + msg)
