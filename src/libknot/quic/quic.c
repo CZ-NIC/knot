@@ -447,6 +447,7 @@ static void user_qlog(void *user_data, uint32_t flags, const void *data, size_t 
 
 static int conn_new(ngtcp2_conn **pconn, const ngtcp2_path *path, const ngtcp2_cid *scid,
                     const ngtcp2_cid *dcid, const ngtcp2_cid *odcid, uint32_t version,
+                    const uint8_t *token, size_t tokenlen, bool token_is_retry,
                     uint64_t now, uint64_t idle_timeout_ns,
                     knot_quic_conn_t *qconn, bool server, const ngtcp2_cid *retry_scid)
 {
@@ -508,7 +509,9 @@ static int conn_new(ngtcp2_conn **pconn, const ngtcp2_path *path, const ngtcp2_c
 	if (qtable->udp_payload_limit != 0) {
 		settings.max_tx_udp_payload_size = qtable->udp_payload_limit;
 	}
-
+	settings.token = token;
+	settings.tokenlen = tokenlen;
+	settings.token_type = (tokenlen > 0 ? (token_is_retry ? NGTCP2_TOKEN_TYPE_RETRY : NGTCP2_TOKEN_TYPE_NEW_TOKEN) : NGTCP2_TOKEN_TYPE_UNKNOWN);
 	settings.handshake_timeout = idle_timeout_ns; // NOTE setting handshake timeout to idle_timeout for simplicity
 	settings.no_pmtud = true;
 
@@ -575,8 +578,9 @@ int knot_quic_client(knot_quic_table_t *table, struct sockaddr_in6 *dest,
 	path.local.addr = (struct sockaddr *)via;
 	path.local.addrlen = addr_len((const struct sockaddr_in6 *)via);
 
-	int ret = conn_new(&conn->conn, &path, &dcid, &scid, NULL, NGTCP2_PROTO_VER_V1, now,
-	                   5000000000L, conn, false, NULL);
+	int ret = conn_new(&conn->conn, &path, &dcid, &scid, NULL, NGTCP2_PROTO_VER_V1,
+	                   NULL, 0, false,
+	                   now, 5000000000L, conn, false, NULL);
 	if (ret == KNOT_EOK) {
 		ret = tls_init_conn_session(conn, false);
 	}
@@ -700,6 +704,8 @@ int knot_quic_handle(knot_quic_table_t *table, knot_quic_reply_t *reply,
 				memcpy(&odcid, &dcid, sizeof(odcid));
 			}
 			if (ret != 0) {
+				header.token = NULL;
+				header.tokenlen = 0;
 				ret = -QUIC_SEND_INVALID_TOKEN;
 				goto finish;
 			}
@@ -725,6 +731,7 @@ int knot_quic_handle(knot_quic_table_t *table, knot_quic_reply_t *reply,
 		// After a Retry the client sends to the Retry's Source Connection
 		// ID, so that is this Initial's DCID, before the server chose its own.
 		ret = conn_new(&conn->conn, &path, &dcid, &scid, &odcid, decoded_cids.version,
+		               header.token, header.tokenlen, retry_token,
 		               now, idle_timeout, conn, true, retry_token ? &client_dcid : NULL);
 		if (ret >= 0) {
 			ret = tls_init_conn_session(conn, true);
