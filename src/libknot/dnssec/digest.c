@@ -26,6 +26,12 @@ static gnutls_digest_algorithm_t lookup_algorithm(dnssec_digest_t algorithm)
 }
 
 _public_
+size_t dnssec_digest_length(dnssec_digest_t algorithm)
+{
+	return gnutls_hash_get_len(lookup_algorithm(algorithm));
+}
+
+_public_
 int dnssec_digest_init(dnssec_digest_t algorithm, dnssec_digest_ctx_t **out_ctx)
 {
 	if (out_ctx == NULL) {

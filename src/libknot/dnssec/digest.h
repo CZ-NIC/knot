@@ -28,6 +28,11 @@ struct dnssec_digest_ctx;
 typedef struct dnssec_digest_ctx dnssec_digest_ctx_t;
 
 /*!
+ * \brief Length of hash output for given algorithm.
+ */
+size_t dnssec_digest_length(dnssec_digest_t algorithm);
+
+/*!
  * \brief Initialize digest context.
  *
  * \param algorithm   Hasing algorithm to be used.

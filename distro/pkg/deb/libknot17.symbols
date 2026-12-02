@@ -29,6 +29,7 @@ libknot.so.17 libknot17 #MINVER#
  dnssec_digest_clear@Base 3.6.2
  dnssec_digest_finish@Base 3.6.0
  dnssec_digest_init@Base 3.6.0
+ dnssec_digest_length@Base 3.7.0
  dnssec_key_can_sign@Base 3.6.0
  dnssec_key_can_verify@Base 3.6.0
  dnssec_key_clear@Base 3.6.0

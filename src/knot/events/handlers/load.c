@@ -102,7 +102,9 @@ int event_load(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 
 	val = conf_zone_get(conf, C_DNSSEC_SIGNING, zone->name);
 	bool dnssec_enable = (conf_bool(&val) && zone->cat_members == NULL), zu_from_zf_conts = false;
+	zone_contents_t *relevant = (zone->contents != NULL ? zone->contents : journal_conts);
 	bool do_diff = (zf_from == ZONEFILE_LOAD_DIFF || zf_from == ZONEFILE_LOAD_DIFSE);
+	zone_update_flags_t diffflag = 0;
 
 	val = conf_zone_get(conf, C_ZONEMD_GENERATE, zone->name);
 	unsigned digest_alg = conf_opt(&val);
@@ -236,14 +238,15 @@ zonefile_loaded:
 
 		// If configured and possible, fix the SOA serial of zonefile.
 		uint32_t serial = zone->zonefile.serial;
-		zone_contents_t *relevant = (zone->contents != NULL ? zone->contents : journal_conts);
 		if (zf_conts != NULL && zf_from == ZONEFILE_LOAD_DIFSE) {
-			serial = zone_contents_serial(relevant != NULL ? relevant : zf_conts);
-			uint32_t set = serial_next(serial, conf, zone->name, SERIAL_POLICY_AUTO, relevant != NULL ? 1 : 0);
-			if (set != serial) {
+			uint32_t set = (relevant != NULL ?
+			               zone_contents_serial(relevant) :
+			               serial_next(zone_contents_serial(zf_conts), conf, zone->name, SERIAL_POLICY_AUTO, 0));
+			if (set != zone->zonefile.serial) {
 				zone_contents_set_soa_serial(zf_conts, set);
 				zone->zonefile.serial = set;
 			}
+			diffflag |= UPDATE_DIFF_NOSEMCHK;
 		}
 
 		log_zone_info(zone->name, "%s loaded%s%.0u, serial %s%.0u%s%u",
@@ -265,12 +268,14 @@ zonefile_loaded:
 		}
 	}
 	if (zone->cat_members != NULL && !old_contents_exist) {
-		uint32_t serial = journal_conts == NULL ? 1 : zone_contents_serial(journal_conts);
-		serial = serial_next(serial, conf, zone->name, SERIAL_POLICY_UNIXTIME, 1); // unixtime hardcoded
+		uint32_t serial = journal_conts != NULL ?
+		                  zone_contents_serial(journal_conts) :
+		                  serial_next(1, conf, zone->name, SERIAL_POLICY_UNIXTIME, 0); // unixtime hardcoded
 		ret = catalog_update_to_zone(&zf_conts, zone->cat_members, zone->name, serial);
 		if (ret != KNOT_EOK) {
 			goto cleanup;
 		}
+		diffflag |= UPDATE_DIFF_NOSEMCHK;
 	}
 
 	// If configured contents=all, but not present, store zonefile.
@@ -302,7 +307,7 @@ zonefile_loaded:
 			if (ret == KNOT_EOK) {
 				ret = catalog_update_to_update(zone->cat_members, &up);
 			}
-			if (ret == KNOT_EOK) {
+			if (ret == KNOT_EOK && !zone_update_no_change(&up)) {
 				ret = zone_update_increment_soa(&up, conf);
 			}
 		} else if (zf_conts == NULL) {
@@ -318,7 +323,8 @@ zonefile_loaded:
 			zu_from_zf_conts = true;
 		} else {
 			// compute ZF diff and if success, apply it
-			ret = zone_update_from_differences(&up, zone, NULL, zf_conts, UPDATE_INCREMENTAL | UPDATE_NO_CHSET, &skip);
+			ret = zone_update_from_differences(&up, zone, NULL, zf_conts,
+			                                   UPDATE_INCREMENTAL | UPDATE_NO_CHSET | diffflag, &skip);
 		}
 	} else {
 		if (journal_conts != NULL && zf_from != ZONEFILE_LOAD_WHOLE) {
@@ -328,7 +334,7 @@ zonefile_loaded:
 			} else {
 				// load zone-in-journal, compute ZF diff and if success, apply it
 				ret = zone_update_from_differences(&up, zone, journal_conts, zf_conts,
-				                                   UPDATE_HYBRID, &skip);
+				                                   UPDATE_HYBRID | diffflag, &skip);
 				if (ret == KNOT_ESEMCHECK || ret == KNOT_ERANGE) {
 					log_zone_warning(zone->name,
 					                 "zone file changed with SOA serial %s, "
@@ -421,10 +427,19 @@ load_end:
 			                 "IXFR after manual %s update", zone_src);
 		}
 	} else if (update_zonemd) {
-		/* Don't update ZONEMD if no change and ZONEMD is up-to-date.
-		 * If ZONEFILE_LOAD_DIFSE, the change is non-empty and ZONEMD
-		 * is directly updated without its verification. */
-		if (!zone_update_no_change(&up) || !zone_contents_digest_exists(up.new_cont, digest_alg, false, false)) {
+		// Update ZONEMD only if needed:
+		if ((up.flags & UPDATE_FULL) || relevant == NULL) {
+			// when changing stuff in zone file, the user is expected to bump SOA which invalidates ZONEMD
+			// when "incoming" no-DNSSEC ZONEMD doesn't match the signed content, it is the dnssec_enable case
+			// therefore we can believe that a ZONEMD matching metadata is valid
+			update_zonemd = !zone_contents_digest_exists(up.new_cont, digest_alg);
+		} else {
+			// no-change check ensures validity of previous ZONEMD
+			// except for config change (algorithm etc)
+			update_zonemd = !zone_update_no_change(&up) || !zone_contents_digest_exists(up.new_cont, digest_alg);
+		}
+
+		if (update_zonemd) {
 			if (zone_update_to(&up) == NULL || middle_serial == zone->zonefile.serial) {
 				ret = zone_update_increment_soa(&up, conf);
 			}
@@ -437,56 +452,14 @@ load_end:
 		}
 	}
 
-	// If the change is only automatically incremented SOA serial, make it no change.
-	if (zf_from == ZONEFILE_LOAD_DIFSE && (up.flags & (UPDATE_INCREMENTAL | UPDATE_HYBRID)) &&
-	    serial_next(zone_update_from_serial(&up), conf, zone->name, SERIAL_POLICY_AUTO, 0) != zone_contents_serial(up.new_cont) &&
-	    (ret = zone_update_differs_just_serial(&up, update_zonemd)) == KNOT_EOK) {
-		changeset_t *cpy;
-		ret = zone_update_to_changeset(&up, &cpy);
-		if (ret == KNOT_EOK) {
-			ret = zone_update_apply_changeset_reverse(&up, cpy);
-		}
-		if (ret != KNOT_EOK) {
-			changeset_free(cpy);
-			goto cleanup;
-		}
-
-		// If the original ZONEMD is outdated, use the reverted changeset again.
-		if (update_zonemd && !zone_contents_digest_exists(up.new_cont, digest_alg, false, false)) {
-			ret = zone_update_apply_changeset(&up, cpy);
-			changeset_free(cpy);
-			if (ret != KNOT_EOK) {
-				goto cleanup;
-			}
-		} else {
-			changeset_free(cpy);
-			// Revert automatic zone serial increment.
-			zone->zonefile.serial = zone_contents_serial(up.new_cont);
-			/* Reset possibly set the resigned flag. Note that dnssec
-			 * reschedule isn't reverted, but shouldn't be a problem
-			 * for non-empty zones as SOA, ZONEMD, and their RRSIGs
-			 * are always updated with other changes in the zone. */
-			zone->zonefile.resigned = false;
-		}
-	}
-	if (ret < 0) {
-		goto cleanup;
-	}
-
-	uint32_t old_serial = 0, new_serial = zone_contents_serial(up.new_cont);
 	char old_serial_str[11] = "none", new_serial_str[15] = "";
 	if (old_contents_exist) {
-		old_serial = zone_contents_serial(zone->contents);
+		uint32_t old_serial = zone_contents_serial(zone->contents);
 		(void)snprintf(old_serial_str, sizeof(old_serial_str), "%u", old_serial);
 	}
-	if (new_serial != middle_serial) {
-		(void)snprintf(new_serial_str, sizeof(new_serial_str), " -> %u", new_serial);
-	}
 
-	/* Heursitsics: this catches most of the cases when the zone load doesn'T
-	 * introduce any change to zone contents and external validation is useless.
-	 */
-	if (!zone_journal_same_serial(up.zone, new_serial)) {
+	// Heuristics: on slave, only zone transfers are externally validated.
+	if (!zone_is_slave(conf, up.zone) && !zone_update_no_change(&up)) {
 		up.flags |= UPDATE_EVREQ;
 	}
 
@@ -494,6 +467,11 @@ load_end:
 	ret = zone_update_commit(conf, &up);
 	if (ret != KNOT_EOK) {
 		goto cleanup;
+	}
+
+	uint32_t new_serial = zone_contents_serial(zone->contents);
+	if (new_serial != middle_serial) {
+		(void)snprintf(new_serial_str, sizeof(new_serial_str), " -> %u", new_serial);
 	}
 
 	if (zf_from == ZONEFILE_LOAD_DIFF && *new_serial_str == '\0') {

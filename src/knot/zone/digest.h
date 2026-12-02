@@ -29,11 +29,8 @@ int zone_contents_digest(const zone_contents_t *contents, int algorithm,
  *
  * \param contents       Zone contents to be verified.
  * \param alg            Required algorithm of the ZONEMD.
- * \param no_verify      Don't verify the validness of the digest in ZONEMD.
- * \param ignore_dnssec  Skip DNSSEC-related records when eventually verifying the digest.
  */
-bool zone_contents_digest_exists(const zone_contents_t *contents, int alg, bool no_verify,
-                                 bool ignore_dnssec);
+bool zone_contents_digest_exists(const zone_contents_t *contents, int alg);
 
 /*!
  * \brief Verify zone dgest in ZONEMD record.

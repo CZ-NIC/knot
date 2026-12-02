@@ -44,11 +44,7 @@ static int load_soas(const zone_contents_t *zone1, const zone_contents_t *zone2,
 	uint32_t soa_serial1 = knot_soa_serial(soa_rrset1.rrs.rdata);
 	uint32_t soa_serial2 = knot_soa_serial(soa_rrset2.rrs.rdata);
 
-	if (serial_compare(soa_serial1, soa_serial2) == SERIAL_EQUAL) {
-		return KNOT_ENODIFF;
-	}
-
-	if (serial_compare(soa_serial1, soa_serial2) != SERIAL_LOWER) {
+	if (serial_compare(soa_serial1, soa_serial2) == SERIAL_GREATER) {
 		return KNOT_ERANGE;
 	}
 
@@ -61,6 +57,11 @@ static int load_soas(const zone_contents_t *zone1, const zone_contents_t *zone2,
 		knot_rrset_free(changeset->soa_from, NULL);
 		changeset->soa_from = NULL;
 		return KNOT_ENOMEM;
+	}
+
+	if (serial_compare(soa_serial1, soa_serial2) == SERIAL_EQUAL) {
+		// NOTE unlike other error codes, this one is rather informative and still returns allocated data in changeset
+		return KNOT_ENODIFF;
 	}
 
 	return KNOT_EOK;
