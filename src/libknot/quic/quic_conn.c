@@ -453,6 +453,11 @@ int knot_quic_stream_recv_data(knot_quic_conn_t *conn, int64_t stream_id,
 		return KNOT_ESEMCHECK;
 	}
 
+	if (ngtcp2_conn_is_server(conn->conn) && stream->inbufs != NULL &&
+	    stream->inbufs->n_inbufs + (bool)(stream->inbuf.iov_len != 0) > MAX_MSGS_PER_STREAM) {
+		return KNOT_ESEMCHECK;
+	}
+
 	if (stream->inbufs != NULL) {
 		stream_inprocess(conn, stream);
 	}
