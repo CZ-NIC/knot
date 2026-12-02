@@ -1,3 +1,13 @@
+Introduction:
+-------------
+
+This is an extra testing suite for Knot DNS.
+
+You can set up your environment either by running the bootstrap.sh script
+(recommended for standard setup and optional host/test-runner tweaks)
+or by performing the prerequisite, build, and system configuration
+steps manually below.
+
 Prerequisites:
 --------------
 
