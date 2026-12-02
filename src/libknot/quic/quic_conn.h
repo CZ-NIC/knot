@@ -21,6 +21,7 @@
 #include "contrib/atomic.h"
 
 #define MAX_STREAMS_PER_CONN 10 // this limits the number of un-finished streams per conn (i.e. if response has been recvd with FIN, it doesn't count)
+#define MAX_MSGS_PER_STREAM 1 // DoQ allows just one DNS message per stream, exception: XFR response
 
 struct gnutls_priority_st;
 struct ngtcp2_cid; // declaration taken from wherever in ngtcp2

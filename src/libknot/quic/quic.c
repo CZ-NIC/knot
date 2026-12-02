@@ -345,7 +345,12 @@ static int recv_stream_data(ngtcp2_conn *conn, uint32_t flags,
 	int ret = knot_quic_stream_recv_data(ctx, stream_id, data, datalen,
 	                                     (flags & NGTCP2_STREAM_DATA_FLAG_FIN));
 
-	return ret == KNOT_EOK ? 0 : NGTCP2_ERR_CALLBACK_FAILURE;
+	if (ret == KNOT_ENOMEM) {
+		return NGTCP2_ERR_CALLBACK_FAILURE;
+	} else if (ret != KNOT_EOK) {
+		ctx->flags |= KNOT_QUIC_CONN_PROTOCOL_ERROR;
+	}
+	return 0;
 }
 
 static int acked_stream_data_offset_cb(ngtcp2_conn *conn, int64_t stream_id,
