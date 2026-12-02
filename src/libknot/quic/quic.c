@@ -965,6 +965,8 @@ static int send_special(knot_quic_table_t *quic_table, knot_quic_reply_t *rpl,
 			ngtcp2_ccerr_set_tls_alert(&ccerr, rpl->tls_alert, NULL, 0);
 		} else if (rpl->flags & KNOT_QUIC_ERR_EXCESSIVE_LOAD) {
 			ngtcp2_ccerr_set_application_error(&ccerr, KNOT_QUIC_ERR_EXCESSIVE_LOAD, NULL, 0);
+		} else if (rpl->flags & KNOT_QUIC_ERR_PROTOCOL) {
+			ngtcp2_ccerr_set_application_error(&ccerr, KNOT_QUIC_ERR_PROTOCOL, NULL, 0);
 		} else {
 			ngtcp2_ccerr_set_liberr(&ccerr, ret, NULL, 0);
 		}
@@ -1012,6 +1014,10 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 		return send_special(quic_table, reply, conn);
 	} else if (conn == NULL) {
 		return KNOT_EINVAL;
+	} else if (conn->flags & KNOT_QUIC_CONN_PROTOCOL_ERROR) {
+		reply->flags |= KNOT_QUIC_ERR_PROTOCOL;
+		reply->handle_ret = KNOT_QUIC_HANDLE_RET_CLOSE;
+		return send_special(quic_table, reply, conn);
 	} else if (conn->conn == NULL) {
 		return KNOT_EOK;
 	}
