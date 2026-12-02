@@ -1048,6 +1048,19 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 		ret = send_stream(quic_table, reply, conn, stream_id,
 		                  uo->buf + uf, uo->len - uf - ignore_last,
 		                  fin, &sent);
+		if (ret == NGTCP2_ERR_STREAM_SHUT_WR || ret == NGTCP2_ERR_STREAM_NOT_FOUND) {
+			// The stream was reset, or is gone: a client's STOP_SENDING (RFC 9250
+			// 4.3.1) may arrive ahead of its query, in the same packet, so the
+			// answer meets a stream already reset. The transaction is abandoned
+			// and its answer dropped. Returning here instead kept the answer
+			// queued at the head of the streams, and every later send failed on
+			// it before writing anything: no ACK, no RESET_STREAM, no other
+			// stream's answer, until the client gave the connection up.
+			knot_quic_conn_stream_free(conn, stream_id);
+			ret = 1;
+			si++;
+			continue;
+		}
 		if (ret < 0) {
 			return ret;
 		}
