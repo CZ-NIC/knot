@@ -89,6 +89,13 @@ void knot_tls_conn_del(knot_tls_conn_t *conn);
 bool knot_tls_session_available(knot_tls_conn_t *conn);
 
 /*!
+ * \brief Check if the connection holds received data not read yet.
+ *
+ * Pipelied data inside GnuTLS no longer emit poll() on underlying TCP socket.
+ */
+bool knot_tls_pending(knot_tls_conn_t *conn);
+
+/*!
  * \brief Gets data needed for session resumption.
  *
  * \param conn   TLS connection.
