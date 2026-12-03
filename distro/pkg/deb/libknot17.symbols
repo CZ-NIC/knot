@@ -304,6 +304,7 @@ libknot.so.17 libknot17 #MINVER#
  knot_tls_ctx_free@Base 3.6.0
  knot_tls_ctx_new@Base 3.6.0
  knot_tls_handshake@Base 3.6.0
+ knot_tls_pending@Base 3.6.0
  knot_tls_pin@Base 3.6.0
  knot_tls_pin_check@Base 3.6.0
  knot_tls_priority@Base 3.6.0
