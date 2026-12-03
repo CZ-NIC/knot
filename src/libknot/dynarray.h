@@ -43,6 +43,8 @@
 	visibility ntype *prefix ## _dynarray_arr(prefix ## _dynarray_t *dynarray); \
 	visibility ntype *prefix ## _dynarray_add(prefix ## _dynarray_t *dynarray, \
 	                                        ntype const *to_add); \
+	visibility void prefix ## _dynarray_remove_at(prefix ## _dynarray_t *dynarray, \
+	                                              ntype *removable); \
 	visibility void prefix ## _dynarray_remove(prefix ## _dynarray_t *dynarray, \
 	                                        ntype const *to_remove); \
 	visibility void prefix ## _dynarray_sort(prefix ## _dynarray_t *dynarray); \
@@ -119,18 +121,26 @@
 	} \
 	\
 	_unused_ \
+	visibility void prefix ## _dynarray_remove_at(struct prefix ## _dynarray *dynarray, \
+	                                              ntype *removable) \
+	{ \
+		ntype *orig_arr = prefix ## _dynarray_arr(dynarray); \
+		assert(removable >= orig_arr && removable < orig_arr + dynarray->size); \
+		if (removable != orig_arr + --dynarray->size) { \
+			dynarray->sorted = false; \
+			*(removable--) = orig_arr[dynarray->size]; \
+		} /* TODO enable lowering capacity, take care of capacity going back to initial! */ \
+	} \
+	\
+	_unused_ \
 	visibility void prefix ## _dynarray_remove(struct prefix ## _dynarray *dynarray, \
 	                                           ntype const *to_remove) \
 	{ \
-		ntype *orig_arr = prefix ## _dynarray_arr(dynarray); \
 		knot_dynarray_foreach(prefix, ntype, removable, *dynarray) { \
 			if (memcmp(removable, to_remove, sizeof(*to_remove)) == 0) { \
-				if (removable != orig_arr + --dynarray->size) { \
-					dynarray->sorted = false; \
-					*(removable--) = orig_arr[dynarray->size]; \
-				} \
+				prefix ## _dynarray_remove_at(dynarray, removable); \
 			} \
-		} /* TODO enable lowering capacity, take care of capacity going back to initial! */ \
+		} \
 	} \
 	\
 	static int prefix ## _dynarray_memb_cmp(const void *a, const void *b) \

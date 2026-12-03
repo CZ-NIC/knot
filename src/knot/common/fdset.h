@@ -87,7 +87,7 @@ typedef enum {
 } fdset_sweep_state_t;
 
 /*! \brief Sweep callback (set, index, data) */
-typedef fdset_sweep_state_t (*fdset_sweep_cb_t)(fdset_t *, int, void *);
+typedef fdset_sweep_state_t (*fdset_sweep_cb_t)(fdset_t *, unsigned, void *);
 
 /*!
  * \brief Initialize fdset to given size.
@@ -119,6 +119,8 @@ void fdset_clear(fdset_t *set);
  * \retval ret < 0 on error.
  */
 int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx);
+
+int fdset_mod(fdset_t *set, const unsigned idx, const fdset_event_t events);
 
 /*!
  * \brief Remove and close file descriptor from watched set.

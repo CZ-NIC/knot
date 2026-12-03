@@ -35,6 +35,9 @@
 #include "contrib/time.h"
 #include "contrib/ucw/mempool.h"
 
+knot_dynarray_declare(tlsconn, unsigned, static, 16);
+knot_dynarray_define(tlsconn, unsigned, static);
+
 /*! \brief TCP context data. */
 typedef struct {
 	knot_layer_t layer;              /*!< Query processing layer. */
@@ -49,6 +52,10 @@ typedef struct {
 	int idle_timeout;                /*!< [s] TCP idle timeout configuration. */
 	int io_timeout;                  /*!< [ms] TCP send/recv timeout configuration. */
 	struct knot_tls_ctx *tls_ctx;    /*!< DoT answering context. */
+	tlsconn_dynarray_t tls_pending;  /*!< List of TLS connections with pending data in GnuTLS. */
+
+	int dbg_served;
+	int dbg_tlsp;
 } tcp_context_t;
 
 #define TCP_SWEEP_INTERVAL 2 /*!< [secs] granularity of connection sweeping. */
@@ -83,8 +90,9 @@ static void free_tls_ctx(fdset_t *set, int idx)
 	}
 }
 
-static fdset_sweep_state_t tcp_sweep(fdset_t *set, int idx, _unused_ void *data)
+static fdset_sweep_state_t tcp_sweep(fdset_t *set, unsigned idx, void *data)
 {
+	tcp_context_t *tcp = data;
 	const int fd = fdset_get_fd(set, idx);
 	assert(set && fd >= 0);
 
@@ -102,6 +110,7 @@ static fdset_sweep_state_t tcp_sweep(fdset_t *set, int idx, _unused_ void *data)
 	}
 
 	free_tls_ctx(set, idx);
+	tlsconn_dynarray_remove(&tcp->tls_pending, &idx); // just in case it is there
 
 	return FDSET_SWEEP;
 }
@@ -246,6 +255,8 @@ static int tcp_event_serve(tcp_context_t *tcp, unsigned i, const iface_t *iface)
 {
 	int fd = fdset_get_fd(&tcp->set, i);
 
+	tcp->dbg_served++;
+
 	/* Get local address. */
 	sockaddr_t *local = (sockaddr_t *)&iface->addr;
 	sockaddr_t local_buf;
@@ -305,6 +316,14 @@ static int tcp_event_serve(tcp_context_t *tcp, unsigned i, const iface_t *iface)
 	return ret;
 }
 
+static bool tls_pending(tcp_context_t *tcp, unsigned idx, const iface_t *iface)
+{
+	knot_tls_conn_t *t = iface->tls ? *fdset_ctx(&tcp->set, idx, 1) : NULL;
+	int r = knot_tls_pending(t);
+	if (r) tcp->dbg_tlsp++;
+	return r;
+}
+
 static void tcp_wait_for_events(tcp_context_t *tcp)
 {
 	fdset_t *set = &tcp->set;
@@ -318,7 +337,25 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 
 	/* Wait for events. */
 	fdset_it_t it;
-	(void)fdset_poll(set, &it, offset, TCP_SWEEP_INTERVAL * 1000);
+	int poll_timeout = TCP_SWEEP_INTERVAL * 1000;
+	knot_dynarray_foreach(tlsconn, unsigned, idx, tcp->tls_pending) {
+		const iface_t *iface = *fdset_ctx(set, *idx, 0);
+		if (tcp_event_serve(tcp, *idx, iface) != KNOT_EOK) {
+			free_tls_ctx(set, *idx);
+			fdset_remove(set, *idx);
+			tlsconn_dynarray_remove_at(&tcp->tls_pending, idx);
+			idx--; // compensate for removed item from dynarray, for-loop will increment back
+		} else if (!tls_pending(tcp, *idx, iface)) {
+			fdset_mod(set, *idx, FDSET_POLLIN);
+			tlsconn_dynarray_remove_at(&tcp->tls_pending, idx);
+			idx--; // compensate for removed item from dynarray, for-loop will increment back
+		}
+		// FIXME error returns above
+		poll_timeout = 0;
+	}
+
+	printf("poll for %d served %d tlsp %d\n", poll_timeout, tcp->dbg_served, tcp->dbg_tlsp);
+	(void)fdset_poll(set, &it, offset, poll_timeout);
 
 	/* Mark the time of last poll call. */
 	tcp->last_poll_time = time_now();
@@ -327,10 +364,10 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 	for (; !fdset_it_is_done(&it); fdset_it_next(&it)) {
 		bool should_close = false;
 		unsigned int idx = fdset_it_get_idx(&it);
+		const iface_t *iface = fdset_it_get_ctx(&it, 0);
 		if (fdset_it_is_error(&it)) {
 			should_close = (idx >= tcp->client_threshold);
-		} else if (fdset_it_is_pollin(&it)) {
-			const iface_t *iface = fdset_it_get_ctx(&it, 0);
+		} else if (fdset_it_is_pollin(&it) || tls_pending(tcp, idx, iface)) {
 			assert(iface);
 			/* Master sockets - new connection to accept. */
 			if (idx < tcp->client_threshold) {
@@ -342,11 +379,16 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 			   closed connection :-( */
 			} else if (tcp_event_serve(tcp, idx, iface) != KNOT_EOK) {
 				should_close = true;
+			} else if (tls_pending(tcp, idx, iface)) {
+				fdset_mod(set, idx, 0);
+				tlsconn_dynarray_add(&tcp->tls_pending, &idx);
+				// FIXME error returns
 			}
 		}
 
 		/* Evaluate. */
 		if (should_close) {
+			tlsconn_dynarray_remove(&tcp->tls_pending, &idx); // just in case it is there
 			free_tls_ctx(set, idx);
 			fdset_it_remove(&it);
 		}
@@ -441,7 +483,7 @@ int tcp_master(dthread_t *thread)
 
 		/* Sweep inactive clients and refresh TCP configuration. */
 		if (tcp.last_poll_time.tv_sec >= next_sweep.tv_sec) {
-			fdset_sweep(&tcp.set, &tcp_sweep, handler->server);
+			fdset_sweep(&tcp.set, &tcp_sweep, &tcp);
 			update_sweep_timer(&next_sweep);
 			update_tcp_conf(&tcp);
 		}
@@ -462,6 +504,7 @@ finish:
 		free_tls_ctx(&tcp.set, i);
 	}
 	fdset_clear(&tcp.set);
+	tlsconn_dynarray_free(&tcp.tls_pending);
 
 	return ret;
 }

@@ -122,6 +122,30 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 	return idx;
 }
 
+int fdset_mod(fdset_t *set, const unsigned idx, const fdset_event_t events)
+{
+	if (set == NULL || idx >= set->n) {
+		return KNOT_EINVAL;
+	}
+
+#ifdef HAVE_EPOLL
+	struct epoll_event ev = {
+		.data.u64 = idx,
+		.events = events
+	};
+	if (epoll_ctl(set->pfd, EPOLL_CTL_MOD, set->ev[idx].data.fd, &ev) != 0) {
+		return knot_map_errno();
+	}
+#elif HAVE_KQUEUE
+	assert(0);
+	// FIXME !!
+#else
+	set->pfd[idx].events = events;
+#endif
+
+	return 0;
+}
+
 int fdset_remove(fdset_t *set, const unsigned idx)
 {
 	if (set == NULL || idx >= set->n) {
