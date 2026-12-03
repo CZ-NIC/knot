@@ -5,10 +5,13 @@
 from dnstest.test import Test
 from dnstest.keys import Tsig
 from dnstest.module import ModDnsproxy
+from dnstest.random import init_random
 import dnstest.keys
 
-TSIG = Tsig() # Use the same TSIG key for all communication.
-t = Test(tsig=TSIG)
+random = init_random()
+
+TSIG = Tsig(random_seed=random.generate_seed()) # Use the same TSIG key for all communication.
+t = Test(tsig=TSIG, random_seed=random.generate_seed())
 
 ModDnsproxy.check()
 

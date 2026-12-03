@@ -8,13 +8,13 @@ is attached alongside mod-alias and synthesised rrsets are checked for an
 accompanying RRSIG; the NODATA-on-external-target case is also verified to
 carry a denying NSEC + RRSIGs in the authority section.'''
 
-import random
 from dnstest.test import Test
 from dnstest.module import ModAlias, ModOnlineSign
 
-DNSSEC = random.choice([True, False])
-
 t = Test()
+random = t.random
+
+DNSSEC = random.choice([True, False])
 
 ModAlias.check()
 ModOnlineSign.check()

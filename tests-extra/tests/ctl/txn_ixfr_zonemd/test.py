@@ -3,7 +3,6 @@
 '''Test IXFR with undergoing CTL zone transaction.'''
 
 import os
-import random
 from dnstest.test import Test
 
 t = Test()

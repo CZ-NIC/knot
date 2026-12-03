@@ -6,8 +6,6 @@ from dnstest.utils import *
 from dnstest.test import Test
 from dnstest.module import ModQueryacl
 
-import random
-
 t = Test(address=4)
 
 knot = t.server("knot")

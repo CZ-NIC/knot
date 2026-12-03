@@ -2,7 +2,6 @@
 
 '''Randomized test for DDNS NSEC(3) chain fix'''
 
-import random
 from string import digits, ascii_uppercase, ascii_lowercase
 
 from dnstest.utils import *
@@ -18,6 +17,9 @@ RUNS = 1
 ############################### HELPERS ######################################
 
 DNAME_ALLOWED = ascii_uppercase + ascii_lowercase + digits
+
+t = Test()
+random = t.random
 
 def gen_dname(origin):
     name = ""
@@ -97,10 +99,6 @@ def test_run(master, zone, msg):
         verify(master, zone)
 
 ############################## TEST START #####################################
-
-random.seed()
-
-t = Test()
 
 zone = t.zone_rnd(1, dnssec=False)
 master = t.server("knot")

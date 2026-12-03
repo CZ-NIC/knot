@@ -6,9 +6,8 @@ Test of difference-no-serial with changing journal-content.
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
-
 t = Test()
+random = t.random
 
 # randomized different test scenarios
 purge_beforehand = random.choice([True, False])

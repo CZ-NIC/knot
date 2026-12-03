@@ -1,29 +1,32 @@
 #!/usr/bin/env python3
 
 import os
-import random
 import re
 import shutil
 from subprocess import Popen, check_output
 from dnstest.context import Context
 from dnstest.server import Server
 from dnstest.utils import *
+from dnstest.random import SeededRandom
 
 class Keystore(object):
     def __init__(self, id: str, ksk_only: bool = None, key_label: bool = None,
-                 passwd = None):
+                 passwd = None, random_seed: int = None):
         self.id = id
         self.ksk_only = ksk_only
         self.key_label = key_label
         self.passwd = passwd
+        if random_seed is None:
+            raise ValueError("random_seed must be provided")
+        self.random = SeededRandom(random_seed)
 
     def has_key(self, id: str):
         return id in self.keys()
 
 class KeystorePEM(Keystore):
     def __init__(self, id: str, ksk_only: bool = None, key_label: bool = None,
-                 passwd = None, server_default: Server = None):
-        super().__init__(id, ksk_only, key_label, passwd)
+                 passwd = None, server_default: Server = None, random_seed: int = None):
+        super().__init__(id, ksk_only, key_label, passwd, random_seed)
         self.server = server_default
 
     def config(self):
@@ -49,8 +52,8 @@ class KeystorePEM(Keystore):
 
 class KeystoreRdb(Keystore):
     def __init__(self, id: str, ksk_only: bool = None, key_label: bool = None,
-                 passwd = None, rdb: Redis = None):
-        super().__init__(id, ksk_only, key_label, passwd)
+                 passwd = None, rdb: Redis = None, random_seed: int = None):
+        super().__init__(id, ksk_only, key_label, passwd, random_seed)
         self.rdb = rdb
 
     def config(self):
@@ -85,8 +88,8 @@ class KeystoreSoftHSM(Keystore):
     so_pin = "12345"
 
     def __init__(self, id: str, ksk_only: bool = None, key_label: bool = None,
-                 token: str = "knot", passwd: str = "1234", so_path: str = None):
-        super().__init__(id, ksk_only, key_label, passwd)
+                 token: str = "knot", passwd: str = "1234", so_path: str = None, random_seed: int = None):
+        super().__init__(id, ksk_only, key_label, passwd, random_seed)
         self.so_path = so_path if so_path else "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so"
         self.token = token
         self.dir = os.path.join(Context().test.out_dir, f"{self.backend()}-{self.id}")
@@ -130,7 +133,7 @@ class KeystoreSoftHSM(Keystore):
                     return []
                 else:
                     if tries < MAX_TRIES - 1:
-                        time.sleep(random.uniform(0.4, 1.0))
+                        time.sleep(self.random.uniform(0.4, 1.0))
 
         raise Failed("'p11tool --list-keys' failed")
 

@@ -5,7 +5,6 @@ Test of DNSSEC keys purging.
 """
 
 import os
-import random
 import shutil
 from dnstest.utils import *
 from dnstest.keys import Keymgr
@@ -121,14 +120,15 @@ def enable_zone_dnssec(server, zone, custom):
     t.sleep(1) # Provide some time to finish signing (stop accessing the keystore).
 
 t = Test()
+random = t.random
 
 server = t.server("knot")
 zones = t.zone_rnd(8, records=5)
 t.link(zones, server)
 
-kstore_def = KeystorePEM("default keystore", server_default=server)
-kstore_pem = KeystorePEM("keys1")
-kstore_hsm = KeystoreSoftHSM("keys2")
+kstore_def = KeystorePEM("default keystore", server_default=server, random_seed=random.generate_seed())
+kstore_pem = KeystorePEM("keys1", random_seed=random.generate_seed())
+kstore_hsm = KeystoreSoftHSM("keys2", random_seed=random.generate_seed())
 kstore_hsm.link(server)
 
 # For every type of keystore, there are zones that have the "trash bin"
@@ -329,7 +329,7 @@ check_keys(kstore_def, 4, k0 + k1, None, 5 + 4, k2 + k3 + k4, set(k5) - set(k4),
 
 # Make zones[2] and zones[4] use a different keystore while keeping zones[3] and zones[5] as is,
 # but not using shared KSK's.
-kstore_pem2 = KeystorePEM("keys3")
+kstore_pem2 = KeystorePEM("keys3", random_seed=random.generate_seed())
 server.dnssec(zones[2]).keystore = [ kstore_pem2 ]
 server.dnssec(zones[4]).keystore = [ kstore_pem2 ]
 

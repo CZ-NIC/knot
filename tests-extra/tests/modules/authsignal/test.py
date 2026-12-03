@@ -4,9 +4,8 @@
 
 from dnstest.test import Test
 from dnstest.module import ModAuthSignal, ModOnlineSign
-import random
-
 t = Test()
+random = t.random
 
 ModAuthSignal.check()
 

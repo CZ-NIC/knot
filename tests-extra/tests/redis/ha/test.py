@@ -2,11 +2,11 @@
 
 '''Test of high availability using Redis replication with the sentinel mode.'''
 
-import random
 from dnstest.test import Test
 from dnstest.utils import *
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave1 = t.server("knot")

@@ -4,9 +4,9 @@
 
 from dnstest.test import Test
 from dnstest.utils import *
-import random
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 zone = t.zone("example.com.")

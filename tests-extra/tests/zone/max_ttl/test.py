@@ -3,8 +3,6 @@
 ''' Check lowering zone maximal TTL by incremental update. '''
 
 import os
-import random
-
 from dnstest.libknot import libknot
 from dnstest.module import ModStats
 from dnstest.test import Test
@@ -33,6 +31,7 @@ def check_item(server, section, item, value, zone=None):
     compare(data, value, "%s.%s" % (section, item))
 
 t = Test()
+random = t.random
 
 knot = t.server("knot")
 zones = t.zone("example.com.", storage=".")

@@ -4,8 +4,6 @@
 Check of automatic algorithm rollover scenario.
 """
 
-import random
-
 from dnstest.utils import *
 from dnstest.keys import Keymgr
 from dnstest.test import Test
@@ -158,6 +156,7 @@ def watch_ksk_rollover(t, server, zone, before_keys, after_keys, total_keys, des
     check_zone(server, zone, after_keys, 1, 1, 1, desc + ": old key removed")
 
 t = Test(stress=False, tsig=False)
+random = t.random
 
 ModOnlineSign.check()
 

@@ -4,7 +4,6 @@
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
 
 t = Test(tls=True, quic=True)
 srv = t.server("knot")

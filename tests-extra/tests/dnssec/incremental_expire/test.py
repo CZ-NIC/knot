@@ -6,13 +6,13 @@ Perform an incremental signing routine when re-sign is already pending.
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
+
+t = Test()
+random = t.random
 
 MANUAL = random.choice([False, True])
 FAIL2ROLL = random.choice([False, True])
 detail_log("Manual %s, Fail2roll %s" % (str(MANUAL), str(FAIL2ROLL)))
-
-t = Test()
 
 master = t.server("knot")
 slave = t.server("knot")

@@ -6,7 +6,6 @@ from dnstest.test import Test
 from dnstest.utils import set_err, detail_log
 
 import os
-import random
 import time
 import hashlib
 import shutil
@@ -14,6 +13,7 @@ import shutil
 UPDATES = 132
 
 t = Test(stress=False)
+random = t.random
 
 knot = t.server("knot")
 catz = t.zone("catalog1.", storage=".")

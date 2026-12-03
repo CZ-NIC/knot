@@ -2,12 +2,12 @@
 
 import dns.query
 import dns.update
-import random
 import ssl
 import threading
 
 from dnstest.utils import *
 from dnstest.knsupdate import Knsupdate
+from dnstest.random import SeededRandom
 
 def dnstest_update_try_send(update, noexcept):
     if noexcept:
@@ -21,10 +21,13 @@ def dnstest_update_try_send(update, noexcept):
 class Update(object):
     '''DNS update context'''
 
-    def __init__(self, server, upd):
+    def __init__(self, server, upd, random_seed=None):
         self.server = server
         self.upd = upd
         self.rc = None
+        if random_seed is None:
+            raise ValueError("random_seed must be provided")
+        self.random = SeededRandom(random_seed)
 
     def add(self, owner, ttl, rtype, rdata):
         self.upd.add(owner, ttl, rtype, rdata)
@@ -46,9 +49,9 @@ class Update(object):
 
         if proto is None and self.server.tls_port and self.server.quic_port and not self.server.xdp_port:
             if type(self.upd) is Knsupdate:
-                proto = random.choice([ Proto.TCP, Proto.TLS, Proto.QUIC ])
+                proto = self.random.choice([ Proto.TCP, Proto.TLS, Proto.QUIC ])
             else:
-                proto = random.choice([ Proto.TCP, Proto.TLS ])
+                proto = self.random.choice([ Proto.TCP, Proto.TLS ])
         elif proto is None:
             proto = Proto.TCP
 

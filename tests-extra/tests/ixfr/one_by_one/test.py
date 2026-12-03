@@ -3,7 +3,6 @@
 '''Test for IXFR one-by-one'''
 
 import os
-import random
 from dnstest.test import Test
 
 t = Test()

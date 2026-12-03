@@ -2,10 +2,10 @@
 
 '''Test insecure<->secure delegation transitions with NSEC3PARAM changes.'''
 
-import random
 from dnstest.test import Test
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 zones = t.zone("example.")

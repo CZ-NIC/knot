@@ -5,7 +5,6 @@
 from dnstest.test import Test
 from dnstest.utils import *
 import pathlib
-import random
 import subprocess
 
 SCRIPT = pathlib.Path(__file__).parent / "data" / "tls_client.py"

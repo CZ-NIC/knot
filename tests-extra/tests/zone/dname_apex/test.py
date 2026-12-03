@@ -2,10 +2,10 @@
 
 '''Test for DNAME check at the zone apex'''
 
-import random
 from dnstest.test import Test
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave = t.server("knot")

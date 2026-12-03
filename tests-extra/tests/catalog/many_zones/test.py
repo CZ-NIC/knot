@@ -5,7 +5,6 @@
 from dnstest.test import Test
 from dnstest.utils import set_err, detail_log
 import os
-import random
 import time
 
 UPDATES = 5
@@ -14,6 +13,7 @@ REM_ZONES = 7
 DNSSEC = True
 
 t = Test(stress=False)
+random = t.random
 
 master = t.server("knot")
 slave = t.server("knot")

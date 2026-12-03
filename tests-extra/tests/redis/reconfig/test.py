@@ -2,7 +2,6 @@
 
 '''Test for Redis database reconfiguration.'''
 
-import random
 from dnstest.test import Test
 from dnstest.utils import *
 
@@ -16,6 +15,7 @@ def db_upd(db, zone_name, inst, init=False):
         r = db.cli("knot.upd.commit", zone_name, txn)
 
 t = Test()
+random = t.random
 
 server = t.server("knot")
 

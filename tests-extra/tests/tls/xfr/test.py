@@ -4,14 +4,16 @@
 
 from dnstest.test import Test
 from dnstest.utils import *
-import random
+from dnstest.random import init_random
 import subprocess
 
-use_hostname = random.choice([True, False])
 
+random = init_random()
 t = Test(tls=True, tsig=True, # TSIG needed to skip weaker ACL rules
-         quic=random.choice([False, True])) # QUIC should have no effect
+         quic=random.choice([False, True]),
+         random_seed=random.generate_seed()) # QUIC should have no effect
 
+use_hostname = random.choice([True, False])
 master = t.server("knot")
 slave = t.server("knot")
 rnd_zones = t.zone_rnd(1, records=50) + \

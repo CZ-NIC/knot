@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 
 import time
-import random
 import socket
 import multiprocessing
 import dns.message
 import dns.query
 import dnstest.server
+from dnstest.random import SeededRandom
 
 class Inquirer:
 
-    def __init__(self):
+    def __init__(self, random_seed=None):
         self.proc = None
         self.active = False
+        if random_seed is None:
+            raise ValueError("random_seed must be provided")
+        self.random = SeededRandom(random_seed)
 
     def start(self, *args):
         self.proc = multiprocessing.Process(target=self._query, args=args)
@@ -21,8 +24,8 @@ class Inquirer:
 
     # queries=list(list(name, type),...)
     def _query(self, server, queries=None, sleep=0.05):
-        _tcp = random.choice([True, False])
-        _malformed = random.choices([True, False], cum_weights=[25, 100], k=1)[0]
+        _tcp = self.random.choice([True, False])
+        _malformed = self.random.choices([True, False], cum_weights=[25, 100], k=1)[0]
         _queries = list()
 
         if queries:
@@ -31,7 +34,7 @@ class Inquirer:
                 query.want_dnssec()
                 _queries.append(query)
         else:
-            for z in random.sample(list(server.zones), min(len(server.zones), 2)):
+            for z in self.random.sample(list(server.zones), min(len(server.zones), 2)):
                 query = dns.message.make_query(z, "SOA", "IN")
                 query.want_dnssec()
                 _queries.append(query)

@@ -12,7 +12,6 @@ import os
 import shutil
 from subprocess import DEVNULL, PIPE, Popen
 import subprocess
-import random
 
 def check_keys(server, zone_name, expect_keys):
     cmd = Popen([dnstest.params.keymgr_bin, "-D", server.dir + "/keys", zone_name, "list", "-e"], \
@@ -26,6 +25,7 @@ def member_zonefile(server, zone):
     return server.dir + "/catalog/" + zone + "zone"
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave = t.server("knot")

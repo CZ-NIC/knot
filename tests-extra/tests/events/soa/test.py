@@ -5,8 +5,6 @@
 from dnstest.utils import *
 from dnstest.test import Test
 import dns.rcode
-import random
-
 EXPIRE_SLEEP = 15
 RECHECK_SLEEP = 0.5
 
@@ -95,6 +93,7 @@ def restart_server(t, s):
     s.start()
 
 t = Test()
+random = t.random
 
 zone = t.zone("example.", storage=".")
 servers = create_servers(t, 2, zone)

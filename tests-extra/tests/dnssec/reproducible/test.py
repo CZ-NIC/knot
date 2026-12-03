@@ -7,7 +7,6 @@ Validate reproducible signatures.
 import os
 import shutil
 import os.path
-import random
 import time
 
 from dnstest.test import Test
@@ -15,6 +14,7 @@ from dnstest.keys import Keymgr
 from dnstest.utils import *
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave1 = t.server("knot")

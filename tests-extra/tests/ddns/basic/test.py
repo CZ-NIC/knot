@@ -4,9 +4,9 @@
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
 
 t = Test(tls=True, quic=True)
+random = t.random
 
 def check_soa(master, prev_soa):
     soa_resp = master.dig("ddns.", "SOA")

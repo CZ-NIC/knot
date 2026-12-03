@@ -3,14 +3,13 @@
 '''Test that removal of nonexisting or addition of existing record over IXFR
 is ignored/denied by a slave'''
 
-import random
-
 from dnstest.test import Test
 from dnstest.utils import *
 
-IGNORE = random.choice([True, False])
-
 t = Test()
+random = t.random
+
+IGNORE = random.choice([True, False])
 
 master = t.server("knot")
 slave = t.server("knot")

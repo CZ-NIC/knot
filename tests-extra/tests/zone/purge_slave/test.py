@@ -2,13 +2,13 @@
 
 '''Purge and replan on slave.'''
 
-import random
 from dnstest.test import Test
 from dnstest.utils import *
 
-#DNSSEC = random.choice([False, True])
-
 t = Test()
+random = t.random
+
+#DNSSEC = random.choice([False, True])
 
 master = t.server("knot")
 slave = t.server("knot")

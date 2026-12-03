@@ -3,14 +3,14 @@
 '''Test of master pinning with tolerance period.'''
 
 import os
-import random
 from dnstest.test import Test
 from dnstest.utils import *
 
+t = Test(address=4)
+random = t.random
+
 DISABLE_NOTIFY = random.choice([False, True])
 PERIOD = 10
-
-t = Test(address=4)
 
 masterA = t.server("knot", address="127.0.0.2", via=True)
 masterB = t.server("knot", address="127.0.0.3", via=True)

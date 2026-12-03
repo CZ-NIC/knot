@@ -2,7 +2,6 @@
 
 '''Test of DDNS forwarding over QUIC.'''
 
-import random
 import subprocess
 from dnstest.test import Test
 from dnstest.keys import Tsig

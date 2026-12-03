@@ -2,14 +2,14 @@
 
 '''Trigger replan_load_updated on slave where nothing is to be loaded (journal, zonefile) and verify re-planning DNSSEC.'''
 
-import random
 from dnstest.test import Test
 from dnstest.utils import *
 
+t = Test()
+random = t.random
+
 SCENARIO = random.choice([1, 2])
 detail_log("SCENARIO %d" % SCENARIO)
-
-t = Test()
 
 master = t.server("knot")
 slave = t.server("knot")

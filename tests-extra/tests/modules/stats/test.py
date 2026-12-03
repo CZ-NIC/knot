@@ -3,12 +3,11 @@
 ''' Check 'stats' query module functionality. '''
 
 import os
-import random
-
 from dnstest.libknot import libknot
 from dnstest.module import ModStats
 from dnstest.test import Test
 from dnstest.utils import *
+from dnstest.random import init_random
 
 def check_item(server, section, item, value, idx=None, zone=None):
     try:
@@ -44,9 +43,10 @@ def check_item(server, section, item, value, idx=None, zone=None):
 
 ModStats.check()
 
+random = init_random()
 proto = random.choice([4, 6])
 
-t = Test(stress=False, tsig=False, address=proto)
+t = Test(stress=False, tsig=False, address=proto, random_seed=random.generate_seed())
 
 knot = t.server("knot")
 zones = t.zone("example.") + t.zone(".")

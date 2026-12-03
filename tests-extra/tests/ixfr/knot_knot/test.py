@@ -3,10 +3,10 @@
 '''Test for IXFR from Knot to Knot (also over a UNIX socket)'''
 
 import os
-import random
 from dnstest.test import Test
 
 t = Test()
+random = t.random
 
 use_unix = random.choice([True, False])
 master_address = os.path.join(t.out_dir, "master.sock") if use_unix else None

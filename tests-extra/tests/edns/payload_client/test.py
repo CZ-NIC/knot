@@ -3,11 +3,14 @@
 '''Test for EDNS0 UDP payload size limiting on the client side'''
 
 from dnstest.test import Test
+from dnstest.random import init_random
 import dnstest.keys
 
-key = dnstest.keys.Tsig(name="key", alg="hmac-sha1", key="dmVyeWxvbmdrZXk=")
+random = init_random()
 
-t = Test(tsig=key)
+key = dnstest.keys.Tsig(name="key", alg="hmac-sha1", key="dmVyeWxvbmdrZXk=", random_seed=random.generate_seed())
+
+t = Test(tsig=key, random_seed=random.generate_seed())
 
 knot = t.server("knot")
 bind = t.server("bind")

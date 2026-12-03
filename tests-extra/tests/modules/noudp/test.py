@@ -4,13 +4,13 @@
 
 import os
 import re
-import random
 import dns.flags
 from dnstest.test import Test
 from dnstest.module import ModNoudp
 from dnstest.utils import *
 
 t = Test(stress=False)
+random = t.random
 
 ModNoudp.check()
 

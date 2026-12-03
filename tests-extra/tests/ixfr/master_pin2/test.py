@@ -3,7 +3,6 @@
 '''Test of master pinning using serial shift.'''
 
 import os
-import random
 import threading
 import time
 from dnstest.test import Test

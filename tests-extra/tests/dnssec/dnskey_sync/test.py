@@ -4,11 +4,13 @@
 Check of multi-signer DNSKEY synchronization.
 """
 
-import random
 import datetime
 from dnstest.utils import *
 from dnstest.keys import Keymgr
 from dnstest.test import Test
+
+t = Test()
+random = t.random
 
 SCENARIO = random.choice(range(108))
 CDS = bool(SCENARIO % 2)
@@ -89,8 +91,6 @@ def configure_dnssec(server1, master, server2, server3, roll):
         server1.conf_ss("dnskey-sync", zone).remote = [ master ]
     else:
         server1.conf_ss("dnskey-sync", zone).remote = [ server2, server3 ] if SIGNERS3 else [ server2 ]
-
-t = Test()
 
 master = t.server("knot", xdp_enable=False) # DDNS over XDP not supported
 signer1 = t.server("knot", xdp_enable=False)

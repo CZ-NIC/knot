@@ -2,15 +2,15 @@
 
 '''Flushing the zone after ZONEMD generation.'''
 
-import random
 from enum import Enum
 
 from dnstest.test import Test
 from dnstest.utils import *
 
-DNSSEC = random.choice([False, True])
-
 t = Test()
+random = t.random
+
+DNSSEC = random.choice([False, True])
 
 class Algo(Enum):
     SHA384 = "1"

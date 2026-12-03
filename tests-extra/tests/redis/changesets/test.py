@@ -2,7 +2,6 @@
 
 '''Test (not)storing diff to Redis based on circumstances.'''
 
-import random
 from dnstest.test import Test
 from dnstest.utils import *
 
@@ -13,6 +12,7 @@ def check_soa(redis, zone_name, instance, expected):
     compare(soa_serial, str(expected), "Redis SOA serial")
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 

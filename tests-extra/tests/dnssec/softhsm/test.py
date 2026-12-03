@@ -10,6 +10,7 @@ from dnstest.keystore import KeystoreSoftHSM
 from dnstest.test import Test
 
 t = Test()
+random = t.random
 
 knot1 = t.server("knot")
 knot2 = t.server("knot")
@@ -17,9 +18,9 @@ zone = t.zone("example.com")
 t.link(zone, knot1)
 t.link(zone, knot2)
 
-keys1 = KeystoreSoftHSM("keys1")
+keys1 = KeystoreSoftHSM("keys1", random_seed=random.generate_seed())
 keys1.link(knot1)
-keys2 = KeystoreSoftHSM("keys2")
+keys2 = KeystoreSoftHSM("keys2", random_seed=random.generate_seed())
 keys2.link(knot2)
 
 knot1.dnssec(zone).enable = True

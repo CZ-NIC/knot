@@ -4,7 +4,6 @@
 
 from dnstest.test import Test
 from dnstest.utils import *
-import random
 import os
 import shutil
 

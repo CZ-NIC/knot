@@ -4,11 +4,11 @@
 
 from dnstest.test import Test
 from dnstest.utils import *
-import random
 import threading
 import time
 
 t = Test(tsig=False)
+random = t.random
 
 master = t.server("knot")
 zone_slow = t.zone(".")

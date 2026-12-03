@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
 import os
-import random
 import re
 import shutil
 import string
@@ -12,16 +11,20 @@ import dns.name
 from subprocess import DEVNULL, PIPE, Popen
 from dnstest.utils import *
 from dnstest.keys import Keymgr
+from dnstest.random import SeededRandom
 
 class ZoneFile(object):
     '''A zone file handler.'''
 
-    def __init__(self, file_dir):
+    def __init__(self, file_dir, random_seed=None):
         prepare_dir(file_dir)
         self.file_dir = file_dir
         self.key_dir = os.path.join(file_dir, "keys")
         self.file_name = ""
         self.name = ""
+        if random_seed is None:
+            raise ValueError("random_seed must be provided")
+        self.random = SeededRandom(random_seed)
 
         # Directory containing source zone file/updates.
         self.storage = None
@@ -47,7 +50,7 @@ class ZoneFile(object):
             if self.name[-1] != ".":
                 self.name += "."
         else:
-            self.name = zone_generate.main(["-n", 1]).strip()
+            self.name = zone_generate.main(["-n", 1], random_seed=self.random.generate_seed()).strip()
 
     def set_file(self, file_name=None, storage=None, version=None, exists=True):
         '''Make a copy of an existing zone file. If no file name is specified,
@@ -88,13 +91,13 @@ class ZoneFile(object):
         '''Generate zone file.'''
 
         if dnssec == None:
-            dnssec = random.choice([True, False])
+            dnssec = self.random.choice([True, False])
         if nsec3 == None:
-            nsec3 = random.choice([True, 0, False])
+            nsec3 = self.random.choice([True, 0, False])
         if not records:
-            records = random.randint(1, 200)
+            records = self.random.randint(1, 200)
         if not serial:
-            serial = random.randint(1, 4294967295)
+            serial = self.random.randint(1, 4294967295)
 
         self.file_name = self.name + "rndzone"
 
@@ -106,7 +109,7 @@ class ZoneFile(object):
                           "-k", self.key_dir_bind] + params
             if ttl is not None:
                 params = [ "-t", str(ttl) ] + params
-            if zone_generate.main(params) != 0:
+            if zone_generate.main(params, random_seed=self.random.generate_seed()) != 0:
                 raise OSError
 
         except OSError:
@@ -148,7 +151,7 @@ class ZoneFile(object):
     def clone(self, file_dir, exists=True):
         '''Make a copy of the zone file.'''
 
-        new = ZoneFile(file_dir)
+        new = ZoneFile(file_dir, random_seed=self.random.generate_seed())
         new.set_name(self.name)
         new.set_file(file_name=self.path, storage=self.storage,
                      exists=exists and os.path.isfile(self.path))
@@ -251,14 +254,19 @@ class ZoneFile(object):
                 prepare_dir(self.key_dir_bind)
                 params = ["-s", "-3", "y" if nsec3 else "n", "-k", self.key_dir_bind] \
                          + params
-            zone_generate.main(params)
+            zone_generate.main(params, random_seed=self.random.generate_seed())
         except OSError:
             raise Exception("Can't modify zone file '%s'" % self.path)
 
         os.remove(old_name)
 
-    def append_rndAAAA(self, owner, rnd1=random.randint(1, 65000), rnd2=random.randint(1, 65000)):
+    def append_rndAAAA(self, owner, rnd1=None, rnd2=None):
         '''Append AAAA record with owner owner and random IPv6'''
+
+        if rnd1 is None:
+            rnd1 = self.random.randint(1, 65000)
+        if rnd2 is None:
+            rnd2 = self.random.randint(1, 65000)
 
         with open(self.path, "a") as file:
             file.write("%s IN AAAA dead:beef:dead:beef:dead:beef:%04x:%04x\n" %
@@ -269,8 +277,8 @@ class ZoneFile(object):
 
         if rdata is None:
             if rdlen is None:
-                rdlen = random.randint(1, 255)
-            rdata = ''.join(random.choice(string.ascii_uppercase + string.digits) for _ in range(rdlen))
+                rdlen = self.random.randint(1, 255)
+            rdata = ''.join(self.random.choice(string.ascii_uppercase + string.digits) for _ in range(rdlen))
 
         with open(self.path, "a") as file:
             file.write("%s IN TXT %s\n" % (owner, rdata))
@@ -300,13 +308,13 @@ class ZoneFile(object):
                     rdata = ' '.join(line[2:])
                     if rtype not in skip_types:
                         try:
-                            if random.randint(1, 20) in [4, 5]:
+                            if self.random.randint(1, 20) in [4, 5]:
                                 ddns.delete(dname, rtype)
                                 origin = dns.name.Name.to_text(ddns.upd.origin)
                                 if not (dname == origin and rtype in ["NS"]):          # RFC 2136, Section 7.13
                                     changes += 1
                             prefix = "xyz."
-                            if random.randint(1, 20) in [2, 3] and rtype not in ["DNAME", "TYPE39"] and \
+                            if self.random.randint(1, 20) in [2, 3] and rtype not in ["DNAME", "TYPE39"] and \
                                len(dname) <= 254 - len(prefix):
                                 ddns.add(prefix+dname, ttl, rtype, rdata)
                                 changes += 1

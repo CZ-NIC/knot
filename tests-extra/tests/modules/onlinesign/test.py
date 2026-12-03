@@ -2,13 +2,13 @@
 
 '''Check online DNSSEC signing module (just basic checks).'''
 
-import random
 import dns.rdatatype
 from dnstest.test import Test
 from dnstest.utils import *
 from dnstest.module import ModOnlineSign
 
 t = Test(stress=False)
+random = t.random
 
 ModOnlineSign.check()
 

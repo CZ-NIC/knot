@@ -4,9 +4,8 @@
 
 from dnstest.test import Test
 from dnstest.utils import set_err, detail_log
-import random
-
 t = Test()
+random = t.random
 
 master = t.server("knot")
 

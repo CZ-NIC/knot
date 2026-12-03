@@ -6,9 +6,8 @@ Test of flattening subzones.
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
-
 t = Test()
+random = t.random
 
 master = t.server("knot") # if not tld_axfr: only providing the subzones
 flattener = t.server("knot")

@@ -30,13 +30,14 @@ TEST_CASES = {
 }
 
 t = Test()
+random = t.random
 
 knot = t.server("knot")
 
 # setup zones
 zones = []
 for zone_name in TEST_CASES:
-    zone = dnstest.zonefile.ZoneFile(t.zones_dir)
+    zone = dnstest.zonefile.ZoneFile(t.zones_dir, random_seed=random.generate_seed())
     zone.set_name(zone_name)
     zone.gen_file(dnssec=False, nsec3=False, records=5)
     zones.append(zone)

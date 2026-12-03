@@ -5,7 +5,6 @@
 from dnstest.test import Test
 from dnstest.module import ModGeoip
 from dnstest.utils import *
-import random
 import os
 import shutil
 
@@ -31,9 +30,11 @@ iso_codes = ['AD', 'AE', 'AF', 'AG', 'AI', 'AL', 'AM', 'AO', 'AQ', 'AR', 'AS', '
              'TW', 'TZ', 'UA', 'UG', 'UM', 'US', 'UY', 'UZ', 'VA', 'VC', 'VE', 'VG',
              'VI', 'VN', 'VU', 'WF', 'WS', 'YE', 'YT', 'ZA', 'ZM', 'ZW']
 
+t = Test(address=4, stress=False)
+random = t.random
+
 RELOAD_OVERWRITE = random.choice([False, True])
 
-t = Test(address=4, stress=False)
 knot = t.server("knot")
 
 zone = t.zone("example.com.", storage=".")

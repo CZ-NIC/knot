@@ -2,13 +2,13 @@
 
 '''Test zone database as a keystore.'''
 
-import random
 from dnstest.test import Test
 from dnstest.keystore import KeystoreRdb
 from dnstest.keys import Keymgr
 from dnstest.utils import *
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 
@@ -19,7 +19,7 @@ t.link(zone, master)
 
 redis_master = t.backend("redis", tls=random.choice([True, False]))
 password = random.choice([None, "StrongPassword"]) if not master.valgrind else None
-keys = KeystoreRdb("keys", passwd=password, key_label=random.choice([None, True]), rdb=redis_master)
+keys = KeystoreRdb("keys", passwd=password, key_label=random.choice([None, True]), rdb=redis_master, random_seed=random.generate_seed())
 PEM_HDR = "-----BEGIN ENCRYPTED PRIVATE KEY" if password else "-----BEGIN PRIVATE KEY"
 
 master.db_out(list(), [redis_master], 1)

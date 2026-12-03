@@ -4,8 +4,10 @@
 
 from dnstest.test import Test
 from dnstest.utils import *
-import random
 import shutil
+
+t = Test()
+random = t.random
 
 DELEGATIONS = [ "ns.d.xdp.cz.", "ns-ds.d.xdp.cz.", "deleg.d.xdp.cz.", "deleg-ds.d.xdp.cz.",
                 "deleg-ns.d.xdp.cz.", "deleg-ns-ds.d.xdp.cz." ]
@@ -59,8 +61,6 @@ def check_adt(server, zone_name, expected):
     for dnskey_rr in resp.resp.answer[0].to_rdataset():
         adt_found = adt_found or (dnskey_rr.flags & 2 != 0)
     compare(adt_found, expected, "ADT bit%s set" % ("" if expected else " not"))
-
-t = Test()
 
 knot = t.server("knot")
 parent = t.zone("d.xdp.cz.", storage=".")

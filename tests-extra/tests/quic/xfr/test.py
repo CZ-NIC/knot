@@ -4,12 +4,12 @@
 
 from dnstest.test import Test
 from dnstest.utils import *
-import random
 import subprocess
 
-use_hostname = random.choice([True, False])
-
 t = Test(quic=True, tsig=True) # TSIG needed to skip weaker ACL rules
+random = t.random
+
+use_hostname = random.choice([True, False])
 
 master = t.server("knot")
 slave = t.server("knot")

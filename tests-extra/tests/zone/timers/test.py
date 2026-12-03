@@ -3,8 +3,6 @@
 '''Test for SOA events and planning thereof'''
 
 from dnstest.test import Test
-import random
-
 EXPIRE_SLEEP = 20
 RESYNC_SLEEP = 10
 

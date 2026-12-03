@@ -19,7 +19,6 @@ import binascii
 import getopt
 import string
 import os
-import random
 import re
 import shutil
 import subprocess
@@ -30,6 +29,10 @@ import dns.dnssec
 import dns.rdataclass
 import dns.rdatatype
 import dns.rdata
+
+from dnstest.random import SeededRandom
+
+random = None
 
 class Context(object):
     # Zone name
@@ -72,7 +75,7 @@ RRTYPES = [ \
     [ 'CUSTOM',   'g_customrr', 0.03,   0 ]  \
 ]
 
-WORDS = [
+BASE_WORDS = [
 "citadel", "virmire", "feros", "noveria", "geth", "reapers", "normandy", "cerberus",
 "aperture","weight","companion","science","cube","enrichment","glados","center",
 "harbinger", "collector", "assuming-control", "intervention", "necessary",
@@ -88,11 +91,21 @@ WORDS = [
 "mobile","customer","siprouter","sip","office","voice","support",
 "spare","owa","exchange" ]
 
-# Replace some words with random ones
-for i, word in enumerate(WORDS):
-    if random.choice([True, False]):
-        size = random.randint(2, 20)
-        WORDS[i] = ''.join(random.choice(string.hexdigits) for _ in range(size))
+WORDS = []
+
+def init_rnd(random_seed):
+    if random_seed is None:
+        raise ValueError("random_seed must be provided")
+    global random
+    random = SeededRandom(random_seed)
+
+    global WORDS
+    WORDS = BASE_WORDS.copy()
+    # Replace some words with random ones
+    for i, word in enumerate(WORDS):
+        if random.choice([True, False]):
+            size = random.randint(2, 20)
+            WORDS[i] = ''.join(random.choice(string.hexdigits) for _ in range(size))
 
 # For delegations
 DELEG_EXIST = set([])
@@ -396,7 +409,8 @@ def g_unique_names(count):
     else:
         return o
 
-def main(args):
+def main(args, random_seed=None):
+    init_rnd(random_seed)
     serial = '2020091813'
     ttl = random.randint(1800, 18000)
     count = 100

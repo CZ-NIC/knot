@@ -5,7 +5,6 @@
 from dnstest.utils import *
 from dnstest.test import Test
 import shutil
-import random
 
 new1 = "new1.example.com."
 new2 = "new2.example.com."

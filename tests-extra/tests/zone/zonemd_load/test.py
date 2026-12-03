@@ -2,12 +2,11 @@
 
 '''Various zone file loading with ZONEMD generation enabled.'''
 
-import random
-
 from dnstest.test import Test
 from dnstest.utils import *
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave = t.server("knot")

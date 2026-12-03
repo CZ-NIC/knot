@@ -2,9 +2,9 @@
 
 '''Test of DDNS over QUIC.'''
 
-import random
 from dnstest.test import Test
 from dnstest.keys import Tsig
+from dnstest.random import init_random
 
 def check_dnskey(a, b, zones):
     for z in zones:
@@ -12,8 +12,9 @@ def check_dnskey(a, b, zones):
         q_b = b.dig(z.name, "DNSKEY", dnssec=False)
         q_a.diff(q_b)
 
-key = Tsig() if random.choice([True, False]) else False
-t = Test(quic=True, tsig=key)
+random = init_random()
+key = Tsig(random_seed=random.generate_seed()) if random.choice([True, False]) else False
+t = Test(quic=True, tsig=key, random_seed=random.generate_seed())
 
 sender = t.server("knot", tsig=key, xdp_enable=False)
 recver = t.server("knot", tsig=key, xdp_enable=False)

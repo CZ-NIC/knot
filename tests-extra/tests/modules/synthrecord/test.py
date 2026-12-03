@@ -4,10 +4,10 @@
 
 from dnstest.test import Test
 from dnstest.module import ModSynthRecord, ModOnlineSign
-import random
 import re
 
 t = Test()
+random = t.random
 
 ModSynthRecord.check()
 

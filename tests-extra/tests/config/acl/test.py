@@ -3,11 +3,13 @@
 '''Test for ACL configuration'''
 
 import os
-import random
 
 from dnstest.libknot import libknot
 from dnstest.test import Test
 from dnstest.utils import *
+
+t = Test(quic=True, tls=True, tsig=False)
+random = t.random
 
 RMT = random.choice([False, True])
 detail_log("ACL remote %s" % (str(RMT)))
@@ -214,8 +216,6 @@ def test_hostname(server, zone):
     resp.check(rcode="NOTAUTH")
     resp = server.dig(ZONE, "notify", udp=False)
     resp.check(rcode="NOTAUTH")
-
-t = Test(quic=True, tls=True, tsig=False)
 
 master = t.server("knot")
 zones = t.zone_rnd(1, records=5, dnssec=False)

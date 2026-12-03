@@ -7,9 +7,11 @@ from dnstest.utils import check_log
 from dnstest.libknot import libknot
 import glob
 import os
-import random
 import shutil
 import time
+
+t = Test()
+random = t.random
 
 USE_CTL = random.choice([True, False])
 check_log("USE_CTL %s" % str(USE_CTL))
@@ -43,8 +45,6 @@ def check_mark(server, zone, timestamp, present=True):
     zone_name = zone[0].name
     resp = server.dig(f"_mark_{timestamp}_.{zone_name}", "TXT")
     resp.check_rr(rtype="TXT") if present else resp.check_no_rr(rtype="TXT")
-
-t = Test()
 
 master = t.server("knot")
 slave = t.server("knot")

@@ -2,7 +2,7 @@
 
 '''Test for DDNS events replanning'''
 
-import random, threading, socket
+import threading, socket
 
 from dnstest.utils import *
 from dnstest.test import Test
@@ -12,6 +12,9 @@ RELOAD_FREQ = FLOOD_COUNT // 16
 UPDATE_SIZE = 12
 
 chars="qwertyuiopasdfghjklzxcvbnm123456789"
+
+t = Test(address=4)
+random = t.random
 
 def randstr():
     return ''.join(random.choice(chars) for x in range(63))
@@ -42,10 +45,6 @@ def flood(server, zone):
             server.reload()
     return rr
 
-random.seed()
-
-t = Test(address=4)
-
 zone = t.zone_rnd(1, dnssec=False)
 master = t.server("knot")
 t.link(zone, master, ddns=True)
@@ -68,5 +67,3 @@ resp = master.dig(last_rr[0], "TXT")
 resp.check(rdata = last_rr[3])
 
 t.stop()
-
-

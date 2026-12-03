@@ -3,7 +3,6 @@
 '''Test of adjusting additionals'''
 
 from dnstest.test import Test
-import random
 import string
 
 RECORDS_INIT = 100
@@ -13,6 +12,9 @@ RECORDS_DIG = 60
 LABELS_MAX = 3
 RRTYPES = ["A", "AAAA", "NS", "MX", "SVCB"]
 STEPS = 20
+
+t = Test(stress=False)
+random = t.random
 
 def rnd_name(zonename):
     n_labels = random.randint(1, LABELS_MAX)
@@ -52,8 +54,6 @@ def rnd_digs(zonename, server, count):
     for (name, typ) in rnd_dnames(zonename, server, count):
         resp = server.dig(name, typ, dnssec=False, timeout=1800)
         resp.check(rcode="NOERROR")
-
-t = Test(stress=False)
 
 master = t.server("knot")
 zones = t.zone("example.")

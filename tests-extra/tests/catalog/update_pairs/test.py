@@ -8,7 +8,6 @@ import dnstest.params
 
 import glob
 import os
-import random
 import time
 import hashlib
 import threading
@@ -29,6 +28,7 @@ def check_catalog_db(server, memb_name):
 
 #t = Test(stress=False) # switch the stressing off for better log readability
 t = Test()
+random = t.random
 
 knot = t.server("knot")
 

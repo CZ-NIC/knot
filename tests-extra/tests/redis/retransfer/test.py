@@ -2,11 +2,11 @@
 
 '''Test for zone reload from Redis database.'''
 
-import random
 from dnstest.test import Test
 from dnstest.utils import *
 
 t = Test()
+random = t.random
 
 hidden = t.server("knot")
 master = t.server("knot")

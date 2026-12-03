@@ -2,13 +2,14 @@
 
 '''Test for automatic ACL'''
 
-import random
-
 from dnstest.utils import *
 from dnstest.test import Test
 from dnstest.keys import Tsig
+from dnstest.random import init_random
 
-TSIG = Tsig() if random.choice([True, False]) else False
+random = init_random()
+
+TSIG = Tsig(random_seed=random.generate_seed()) if random.choice([True, False]) else False
 if TSIG:
     MASTER_AUTO = True
     SLAVE_AUTO = True
@@ -16,10 +17,10 @@ else:
     MASTER_AUTO = random.choice([True, False])
     SLAVE_AUTO = True if not MASTER_AUTO else random.choice([True, False])
 
+t = Test(tsig=(TSIG != False), random_seed=random.generate_seed())
+
 check_log("TSIG %s, master_auto_ACL %s, slave_auto_ACL %s" % \
           (str(TSIG != False), str(MASTER_AUTO), str(SLAVE_AUTO)))
-
-t = Test(tsig=(TSIG != False))
 
 master = t.server("knot", tsig=TSIG)
 slave = t.server("knot", tsig=TSIG)

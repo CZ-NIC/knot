@@ -8,8 +8,6 @@ from dnstest.libknot import libknot
 from dnstest.utils import *
 from dnstest.test import Test
 import os
-import random
-
 t = Test()
 
 master = t.server("knot")

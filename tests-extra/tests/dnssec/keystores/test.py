@@ -15,13 +15,14 @@ def check_key_count(server, keystore, expected):
     compare(keys, expected, "privkey count in %s" % keystore.id)
 
 t = Test()
+random = t.random
 
 server = t.server("knot")
 zone = t.zone("catalog.") # has zero TTL => faster key rollovers
 t.link(zone, server)
 
-keys1 = KeystorePEM("keys1")
-keys2 = KeystorePEM("keys2")
+keys1 = KeystorePEM("keys1", random_seed=random.generate_seed())
+keys2 = KeystorePEM("keys2", random_seed=random.generate_seed())
 
 server.dnssec(zone).enable = True
 server.dnssec(zone).propagation_delay = 1
@@ -60,7 +61,7 @@ serial = server.zone_wait(zone, serial)
 server.flush(zone[0], wait=True)
 server.zone_verify(zone[0])
 
-keys0ksk = KeystorePEM("keys0ksk", ksk_only=True)
+keys0ksk = KeystorePEM("keys0ksk", ksk_only=True, random_seed=random.generate_seed())
 
 server.dnssec(zone).keystore = [ keys0ksk, keys1, keys2 ]
 server.gen_confile()

@@ -7,8 +7,6 @@ from dnstest.module import ModOnlineSign
 from dnstest.utils import *
 from dnstest.keys import Keymgr
 import shutil
-import random
-
 def get_dnskeys(server, zones):
    return [ str(server.dig(z.name, "DNSKEY").resp.answer[0].to_rdataset()) for z in zones ]
 
@@ -18,6 +16,7 @@ def test_added(server, zones, results):
         resp.check(rcode=res)
 
 t = Test()
+random = t.random
 
 zones = t.zone("example.", storage=".") + t.zone("serial.", storage=".")
 

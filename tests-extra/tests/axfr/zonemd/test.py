@@ -3,9 +3,9 @@
 '''Test of ZONEMD verification and generation.'''
 
 from dnstest.test import Test
-import random
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave = t.server("knot")

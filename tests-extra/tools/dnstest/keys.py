@@ -2,7 +2,6 @@
 
 import base64
 import os
-import random
 import string
 import dns.tsigkeyring
 from subprocess import DEVNULL, PIPE, Popen
@@ -11,6 +10,7 @@ import dnstest.server
 import dnstest.params
 from dnstest.utils import *
 from dnstest.context import Context
+from dnstest.random import SeededRandom
 
 class Tsig(object):
     '''TSIG key generator'''
@@ -27,24 +27,28 @@ class Tsig(object):
     vocabulary = string.ascii_uppercase + string.ascii_lowercase + \
                  string.digits
 
-    def __init__(self, name=None, alg=None, key=None):
+    def __init__(self, name=None, alg=None, key=None, random_seed=None):
+        if random_seed is None:
+            raise ValueError("random_seed must be provided")
+        self.random = SeededRandom(random_seed)
         if not name:
-            label_len = random.randint(1, 63)
-            self.name = "".join(random.choice(Tsig.vocabulary)
+            label_len = self.random.randint(1, 63)
+            self.name = "".join(self.random.choice(Tsig.vocabulary)
                         for x in range(label_len))
         else:
             self.name = str(name)
 
         if not alg:
-            self.alg = random.choice(list(Tsig.algs.keys()))
+            self.alg = self.random.choice(list(Tsig.algs.keys()))
         else:
             if alg not in Tsig.algs:
                 raise Failed("Unsupported TSIG algorithm %s" % alg)
             self.alg = alg
 
         if not key:
-            key_len = random.choice([4, 8, 16, 32])
-            self.key = base64.b64encode(os.urandom(key_len)).decode('ascii')
+            key_len = self.random.choice([4, 8, 16, 32])
+            # BEWARE: randbytes() is not suitable for cryptographic purposes, but is used for the sake of reproducibility.
+            self.key = base64.b64encode(self.random.randbytes(key_len)).decode('ascii')
         else:
             self.key = str(key)
 

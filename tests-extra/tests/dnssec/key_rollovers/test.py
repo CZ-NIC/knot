@@ -4,11 +4,12 @@
 Check of automatic algorithm rollover scenario.
 """
 
-import random
-
 from dnstest.utils import *
 from dnstest.keys import Keymgr
 from dnstest.test import Test
+
+t = Test(tsig=False) # the facility of DS Query does not work with TSIG
+random = t.random
 
 PUB_ONLY_SCENARIO = random.choice([0, 0, 1, 2]) # Higher probability of zero to give INCREMENTAL a chance
 PUB_ONLY_KEYS = 1 if PUB_ONLY_SCENARIO > 0 else 0
@@ -238,8 +239,6 @@ def watch_ksk_rollover(t, server, zone, slave, before_keys, after_keys, total_ke
     else:
         wait_for_count(t, server, "DNSKEY", after_keys, 14, 20, msg)
     check_zone(server, zone, slave, after_keys, 1, 1, 1, msg)
-
-t = Test(tsig=False) # the facility of DS Query does not work with TSIG
 
 parent = t.server("knot")
 parent_zone = t.zone("com.", storage=".")

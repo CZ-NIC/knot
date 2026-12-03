@@ -7,11 +7,11 @@ Test of autogenerating reverse zone.
 from dnstest.utils import *
 from dnstest.test import Test
 from dnstest.libknot import libknot
-import random
-
-DYNAMIC = random.choice([False, True])
 
 t = Test()
+random = t.random
+
+DYNAMIC = random.choice([False, True])
 
 knot = t.server("knot")
 zones = t.zone("example.com.", storage=".") + \

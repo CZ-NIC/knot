@@ -5,6 +5,7 @@ import pathlib
 from dnstest.test import Test
 from dnstest.keys import Tsig
 from dnstest.utils import *
+from dnstest.random import init_random
 
 SCRIPT = pathlib.Path(__file__).parent / "data" / "poc.py"
 
@@ -13,7 +14,8 @@ ZONE = "example.com"
 OWNER = "tsig-test.example.com"
 ADDRESS = "123.111.123.111"
 
-t = Test(address=4, tsig=Tsig(KEY))
+random = init_random()
+t = Test(address=4, tsig=Tsig(KEY, random_seed=random.generate_seed()), random_seed=random.generate_seed())
 
 knot = t.server("knot")
 zone = t.zone(ZONE)

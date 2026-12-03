@@ -4,13 +4,15 @@
 Test of offline signing using KSR and SKR with pre-planned KSK rollover and automatic ZSK rollover.
 """
 
-import random
 from subprocess import check_output, DEVNULL
 
 from dnstest.utils import *
 from dnstest.keys import Keymgr
 from dnstest.test import Test
 from dnstest.params import bind_dnssec_ksr
+
+t = Test()
+random = t.random
 
 def cripple_skr(skr_in, skr_out):
     rrsigs_total = 9
@@ -125,8 +127,6 @@ if DNSSEC_KSR_VER is None or int(DNSSEC_KSR_VER) < 21:
     SIGNER_BIND = False
 
 check_log("On-slave signing %s, IXFR enabled %s, Bind9 as signer %s, dnssec-ksr version %s" % (ON_SLAVE, IXFR, SIGNER_BIND, str(DNSSEC_KSR_VER)))
-
-t = Test()
 
 knot = t.server("knot")
 ZONE = "example.com."

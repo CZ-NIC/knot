@@ -2,11 +2,11 @@
 
 '''Test master-slave-like replication using Redis database.'''
 
-import random
 from dnstest.test import Test
 from dnstest.utils import *
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave = t.server("knot")

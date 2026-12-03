@@ -4,9 +4,11 @@
 Test of serial modulo.
 """
 
-import random
 from dnstest.utils import *
 from dnstest.test import Test
+
+t = Test()
+random = t.random
 
 SCENARIO = random.choice(["xfr-ddns", "ddns", "reload", "restart", "ddns-restart"])
 MODULO_A = 3
@@ -21,8 +23,6 @@ def check_serial(serial, modulo_a, msg):
 def check_serials(serials, modulo_a, msg):
     for z in serials:
         check_serial(serials[z], modulo_a, msg)
-
-t = Test()
 
 master = t.server("knot")
 knot = t.server("knot")

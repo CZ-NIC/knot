@@ -5,7 +5,6 @@
 from dnstest.utils import *
 from dnstest.test import Test
 import glob
-import random
 import shutil
 
 t = Test(stress=False)

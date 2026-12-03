@@ -6,7 +6,6 @@ Test of update delay.
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
 import time
 
 t = Test()

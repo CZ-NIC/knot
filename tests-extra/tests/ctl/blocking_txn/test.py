@@ -4,7 +4,6 @@
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
 import threading
 import time
 
@@ -31,6 +30,7 @@ def run_thr(fun, server, zone_name):
     threading.Thread(target=fun, args=[server, zone_name]).start()
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 zones = t.zone_rnd(1, dnssec=False, records=40)

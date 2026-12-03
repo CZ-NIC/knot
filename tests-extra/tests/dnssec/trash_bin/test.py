@@ -9,7 +9,6 @@ from dnstest.keystore import KeystorePEM
 from dnstest.test import Test
 from dnstest.utils import *
 from subprocess import run, PIPE
-import random
 import time
 
 def zone_ksks_zsks(server, zone, keystore=None, trash=False):
@@ -61,12 +60,13 @@ def check_gc_interval(server):
     raise Failed("Malformed configuration summary")
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 zones = t.zone_rnd(1, records=5)
 t.link(zones, master)
 
-kstore = KeystorePEM("default keystore", server_default=master)
+kstore = KeystorePEM("default keystore", server_default=master, random_seed=random.generate_seed())
 
 # Fast (7 sec) automatic ZSK rollover.
 master.dnssec(zones).enable = True

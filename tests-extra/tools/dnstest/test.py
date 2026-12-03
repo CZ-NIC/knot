@@ -2,7 +2,6 @@
 
 import ipaddress
 import os
-import random
 import shutil
 import socket
 import errno
@@ -20,6 +19,7 @@ import dnstest.server
 import dnstest.redis
 import dnstest.keys
 import dnstest.zonefile
+from dnstest.random import init_random
 
 class ServerPortIdx(enum.IntEnum):
     UDP = 1
@@ -59,7 +59,7 @@ class Test(object):
     start_time = 0
     xdp_server = None
 
-    def __init__(self, address=None, tsig=None, stress=True, quic=False, tls=False):
+    def __init__(self, address=None, tsig=None, stress=True, quic=False, tls=False, random_seed=None):
         if not os.path.exists(Context().out_dir):
             raise Exception("Output directory doesn't exist")
 
@@ -69,12 +69,14 @@ class Test(object):
         self.quic = quic
         self.tls = tls
 
+        self.random = init_random(random_seed)
+
         if address == 4 or address == 6:
             self.addr = Test.LOCAL_ADDR_COMMON[address]
         elif address:
             self.addr = address
         else:
-            self.addr = Test.LOCAL_ADDR_MULTI[random.choice([4, 6])]
+            self.addr = Test.LOCAL_ADDR_MULTI[self.random.choice([4, 6])]
 
         self.backends = set()
 
@@ -83,9 +85,9 @@ class Test(object):
             if type(tsig) is dnstest.keys.Tsig:
                 self.tsig = tsig
             elif tsig:
-                self.tsig = dnstest.keys.Tsig()
-        elif random.choice([True, False]):
-            self.tsig = dnstest.keys.Tsig()
+                self.tsig = dnstest.keys.Tsig(random_seed=self.random.generate_seed())
+        elif self.random.choice([True, False]):
+            self.tsig = dnstest.keys.Tsig(random_seed=self.random.generate_seed())
 
         self.stress = stress
 
@@ -129,7 +131,7 @@ class Test(object):
                 port = port + 1 if port < max_port else min_port
 
             while not self._check_port(port):
-                port = random.randint(min_port, max_port)
+                port = self.random.randint(min_port, max_port)
 
             Test.last_port = port
             return port
@@ -180,13 +182,13 @@ class Test(object):
                valgrind=None, address=None, port=None, ctlport=None, \
                xdp_enable=True, external=False, tsig=None, via=None):
         if server == "knot":
-            srv = dnstest.server.Knot()
+            srv = dnstest.server.Knot(random_seed=self.random.generate_seed())
         elif server == "bind":
-            srv = dnstest.server.Bind()
+            srv = dnstest.server.Bind(random_seed=self.random.generate_seed())
         elif server == "dummy":
-            srv = dnstest.server.Dummy()
+            srv = dnstest.server.Dummy(random_seed=self.random.generate_seed())
         elif server == "sinkhole":
-            srv = dnstest.server.Sinkhole()
+            srv = dnstest.server.Sinkhole(random_seed=self.random.generate_seed())
         else:
             raise Failed("Unsupported server '%s'" % server)
 
@@ -219,7 +221,7 @@ class Test(object):
             srv.external = True
 
         if self.tsig and not tsig:
-            srv.tsig = dnstest.keys.Tsig()
+            srv.tsig = dnstest.keys.Tsig(random_seed=self.random.generate_seed())
         else:
             srv.tsig = tsig
 
@@ -236,7 +238,7 @@ class Test(object):
 
         xdp_enable = (params.xdp and xdp_enable and
                       server == "knot" and
-                      random.choice([False, True]) and
+                      self.random.choice([False, True]) and
                       self.xdp_acquire(srv.name))
         if xdp_enable:
             srv.xdp_port = 0
@@ -401,7 +403,7 @@ class Test(object):
 
     def zone(self, name, file_name=None, storage=None, version=None, exists=True):
 
-        zone = dnstest.zonefile.ZoneFile(self.zones_dir)
+        zone = dnstest.zonefile.ZoneFile(self.zones_dir, random_seed=self.random.generate_seed())
         zone.set_name(name)
 
         if storage == ".":
@@ -422,9 +424,9 @@ class Test(object):
 
         # Generate unique zone names.
         if names is None:
-            names = zone_generate.main(["-n", number]).split()
+            names = zone_generate.main(["-n", number], random_seed=self.random.generate_seed()).split()
         for name in names:
-            zone = dnstest.zonefile.ZoneFile(self.zones_dir)
+            zone = dnstest.zonefile.ZoneFile(self.zones_dir, random_seed=self.random.generate_seed())
             zone.set_name(name)
             if exists:
                 zone.gen_file(dnssec=dnssec, nsec3=nsec3, records=records,

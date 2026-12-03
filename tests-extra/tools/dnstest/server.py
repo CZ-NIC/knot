@@ -7,7 +7,6 @@ import inspect
 import ipaddress
 import psutil
 import re
-import random
 import shutil
 import socket
 import time
@@ -29,6 +28,7 @@ import dnstest.update
 import distutils.dir_util
 from shutil import copyfile
 import threading
+from dnstest.random import SeededRandom
 
 def zone_arg_check(zone):
     # Convert one item list to single object.
@@ -125,9 +125,13 @@ class Server(object):
     DIG_TIMEOUT = 5
 
     counter = 0
-    def __init__(self):
+    def __init__(self, random_seed=None):
         type(self).counter += 1
         self.idx = self.counter
+
+        if random_seed is None:
+            raise ValueError("random_seed must be provided")
+        self.random = SeededRandom(random_seed)
 
         self.proc = None
         self.valgrind = []
@@ -271,7 +275,7 @@ class Server(object):
         if self.xdp_port is None or self.xdp_port == 0:
             xdp = False
         if xdp is None:
-            xdp = (random.random() < 0.8)
+            xdp = (self.random.random() < 0.8)
         return self.xdp_port if xdp else self.port
 
     def set_new_zone(self, name, z):
@@ -710,7 +714,7 @@ class Server(object):
             opcode = dns.opcode.NOTIFY
         else:
             # Use TCP or UDP at random if not specified.
-            udp = udp if udp != None else random.choice([True, False])
+            udp = udp if udp != None else self.random.choice([True, False])
 
         if udp:
             dig_flags = "+notcp"
@@ -991,10 +995,10 @@ class Server(object):
 
         key_params = self.tsig_test.key_params if self.tsig_test else dict()
 
-        if allow_knsupdate and random.choice([False, True]):
-            return dnstest.update.Update(self, dnstest.knsupdate.Knsupdate(zone.name, self.tsig_test))
+        if allow_knsupdate and self.random.choice([False, True]):
+            return dnstest.update.Update(self, dnstest.knsupdate.Knsupdate(zone.name, self.tsig_test), random_seed=self.random.generate_seed())
         else:
-            return dnstest.update.Update(self, dns.update.Update(zone.name, **key_params))
+            return dnstest.update.Update(self, dns.update.Update(zone.name, **key_params), random_seed=self.random.generate_seed())
 
     def gen_key(self, zone, **args):
         zone = zone_arg_check(zone)
@@ -1113,7 +1117,7 @@ class Bind(Server):
         self.daemon_bin = params.bind_bin
         self.control_bin = params.bind_ctl
         self.control_wait = []
-        self.ctlkey = dnstest.keys.Tsig(alg="hmac-md5")
+        self.ctlkey = dnstest.keys.Tsig(alg="hmac-md5", random_seed=self.random.generate_seed())
         self.binding_fail = "address in use"
         self.pidfile = "bind.pid"
 
@@ -1463,7 +1467,7 @@ class Knot(Server):
         self.daemon_bin = params.knot_bin
         self.control_bin = params.knot_ctl
         self.control_wait = ["-b"]
-        self.inquirer = dnstest.inquirer.Inquirer()
+        self.inquirer = dnstest.inquirer.Inquirer(random_seed=self.random.generate_seed())
         self.includes = set()
         self.binding_fail = "cannot bind address"
         self.pidfile = "knot.pid"
@@ -1478,13 +1482,13 @@ class Knot(Server):
 
     def conf_defaults(self, zone_name):
         cd = { "zone": dict(), "policy": dict() }
-        cd["zone"][zone_name] = { "zonefile_sync": "1d", "semantic_checks": True, "notify_delay": random.randint(0, 1),
-                                  "journal_max_usage": 5 * 1024 * 1024, "adjust_threads": random.randint(1, 4) }
-        cd["policy"][zone_name] = { "keystore": [], "keytag_modulo": '0/1', "signing_threads": random.randint(1, 4) }
+        cd["zone"][zone_name] = { "zonefile_sync": "1d", "semantic_checks": True, "notify_delay": self.random.randint(0, 1),
+                                  "journal_max_usage": 5 * 1024 * 1024, "adjust_threads": self.random.randint(1, 4) }
+        cd["policy"][zone_name] = { "keystore": [], "keytag_modulo": '0/1', "signing_threads": self.random.randint(1, 4) }
         return cd
 
     def conf_defaults_server(self):
-        return { "remote_pool_limit": random.randint(0, 6), "remote_retry_delay": random.choice([0, 1, 5]) }
+        return { "remote_pool_limit": self.random.randint(0, 6), "remote_retry_delay": self.random.choice([0, 1, 5]) }
 
     def flush(self, zone=None, wait=False):
         one_zone = list(self.zones)[0] if zone is None and len(self.zones) > 0 else zone
@@ -1785,7 +1789,7 @@ class Knot(Server):
         s.item_str("kasp-db-max-size", self.kasp_db_size)
         s.item_str("journal-db-max-size", self.journal_db_size)
         s.item_str("timer-db-max-size", self.timer_db_size)
-        s.item_str("timer-db-sync", random.choice(["shutdown", "immediate", "5", "3600"]))
+        s.item_str("timer-db-sync", self.random.choice(["shutdown", "immediate", "5", "3600"]))
         s.item_str("catalog-db-max-size", self.catalog_db_size)
         if len(self.redis_backends) > 0:
             s.item_list("zone-db-listen", map(lambda b: f"{b.addr}@{b.tls_port if b.tls else b.port}",
@@ -1874,7 +1878,7 @@ class Knot(Server):
             s.item_str("dnssec-signing", "on" if self.dnssec(z).enable else "off")
             s.item_str("dnssec-policy", self.dnssec(z).shared_policy_with or z.name)
             if "dnssec_metadata_db" not in self.conf["zone"][z.name]:
-                s.item("dnssec-metadata-db", random.choice(["kasp", "timer"]))
+                s.item("dnssec-metadata-db", self.random.choice(["kasp", "timer"]))
 
             if len(z.modules) > 0:
                 modules = ""
@@ -1915,7 +1919,7 @@ class Knot(Server):
         self.redis_backends = redis_list
 
     def ctl_sock_rnd(self, name_only=False):
-        sockname = random.choice(["knot.sock", "knot2.sock"])
+        sockname = self.random.choice(["knot.sock", "knot2.sock"])
         sockpath = os.path.join(self.dir, sockname)
 
         if name_only:

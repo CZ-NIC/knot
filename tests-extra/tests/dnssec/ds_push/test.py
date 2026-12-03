@@ -9,8 +9,10 @@ from dnstest.keys import Keymgr
 from dnstest.test import Test
 
 import os
-import random
 import shutil
+
+t = Test(tsig=False)
+random = t.random
 
 def pregenerate_key(server, zone, alg):
     class a_class_with_name:
@@ -95,8 +97,6 @@ def watch_ksk_rollover(t, server, zone, before_keys, after_keys, total_keys, des
 
     wait_for_rrsig_count(t, server, zone, "DNSKEY", 1, 24)
     check_zone(server, zone, after_keys, 1, 1, 1, desc + ": old key removed")
-
-t = Test(tsig=False)
 
 parent = t.server("knot", xdp_enable=False) # DDNS over XDP not supported
 parent_zone = t.zone_rnd(1)

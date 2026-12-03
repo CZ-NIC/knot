@@ -6,11 +6,11 @@ Test of bump-in-the-wire signer receiving ZONEMD in unsigned version of the zone
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
 import threading
 import time
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 signer = t.server("knot")

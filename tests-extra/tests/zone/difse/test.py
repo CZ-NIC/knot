@@ -8,7 +8,6 @@ from dnstest.utils import *
 from dnstest.test import Test
 import dnstest.params
 from subprocess import PIPE, Popen
-import random
 import time
 
 def journal_changesets(server, zone):
@@ -35,6 +34,7 @@ def check_journal(server, zone, expect_zij, expect_chs):
         detail_log("Changesets not stored as expected: (%d != %d)" % (chs, expect_chs))
 
 t = Test()
+random = t.random
 
 start_version = random.choice([0, 2])
 

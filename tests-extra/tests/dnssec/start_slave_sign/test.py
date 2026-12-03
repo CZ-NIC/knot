@@ -5,9 +5,9 @@
 from dnstest.utils import *
 from dnstest.test import Test
 import shutil
-import random
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave  = t.server("knot")

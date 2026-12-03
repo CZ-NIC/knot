@@ -5,7 +5,6 @@
 from dnstest.utils import *
 from dnstest.test import Test
 from dnstest.keys import Keymgr
-import random
 import dns
 
 def check_nsec(server, zone, msg, name="dwidjwoij"):
@@ -42,6 +41,7 @@ def check_nsec(server, zone, msg, name="dwidjwoij"):
     detail_log(SEP)
 
 t = Test()
+random = t.random
 
 master0 = t.server("knot")
 master = t.server("knot")

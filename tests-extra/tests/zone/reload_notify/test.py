@@ -5,10 +5,10 @@
 from dnstest.test import Test
 from dnstest.utils import *
 
-import random
 import threading
 
 t = Test()
+random = t.random
 
 master = t.server("knot")
 slave = t.server("knot")

@@ -4,7 +4,9 @@
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
+
+t = Test()
+random = t.random
 
 def add_catalog(t, master, slave):
     cnt = random.choice([0, 1, 5, 10])
@@ -26,8 +28,6 @@ def add_catalog(t, master, slave):
 
     detail_log("New catalog %s, member count %i" % (catz[0].name, cnt))
     return (catz, members)
-
-t = Test()
 
 master = t.server("knot")
 slave = t.server("knot")

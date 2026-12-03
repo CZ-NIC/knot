@@ -4,8 +4,6 @@
 Test of offline signing with unset RRSIG refresh.
 """
 
-import random
-
 from dnstest.utils import *
 from dnstest.keys import Keymgr
 from dnstest.test import Test

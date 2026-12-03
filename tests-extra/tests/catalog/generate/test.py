@@ -6,13 +6,13 @@ from dnstest.test import Test
 from dnstest.utils import compare, set_err, detail_log
 from dnstest.libknot import libknot
 import os
-import random
 import shutil
 import time
 
-USE_CTL = random.choice([True, False, False])
-
 t = Test()
+random = t.random
+
+USE_CTL = random.choice([True, False, False])
 
 def wait_for_zonefile(server, zonename, max_age, timeout):
     fn = os.path.join(server.dir, "catalog", zonename + "zone")

@@ -4,10 +4,12 @@
 
 from dnstest.utils import *
 from dnstest.test import Test
-import random
 import threading
 import time
 import os
+
+t = Test()
+random = t.random
 
 scenario_flush = random.choice([False, True])
 
@@ -30,8 +32,6 @@ def background_notify_loop(server, zone_name):
 
 def run_thr(fun, server, zone_name):
     threading.Thread(target=fun, args=[server, zone_name]).start()
-
-t = Test()
 
 master = t.server("knot")
 slave = t.server("knot")

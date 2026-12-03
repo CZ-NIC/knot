@@ -2,7 +2,6 @@
 
 ''' Test querying rset with too many rdata '''
 
-import random
 import dns.exception
 import dns.rcode
 import dns.tsig
@@ -10,6 +9,7 @@ from dnstest.utils import *
 from dnstest.test import Test
 
 t = Test(tsig=False)
+random = t.random
 
 master = t.server("knot")
 

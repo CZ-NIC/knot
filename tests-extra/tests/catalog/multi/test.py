@@ -10,10 +10,10 @@ import glob
 import shutil
 from subprocess import DEVNULL, PIPE, Popen
 import subprocess
-import random
 import dns
 
 t = Test()
+random = t.random
 
 def cat_zf(server, zone):
     return server.zones[zone.name].zfile.path
