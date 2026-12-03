@@ -105,6 +105,14 @@ bool knot_tls_session_available(knot_tls_conn_t *conn)
 }
 
 _public_
+bool knot_tls_pending(knot_tls_conn_t *conn)
+{
+	return conn != NULL && conn->session != NULL &&
+	       !(conn->flags & KNOT_TLS_CONN_BLOCKED) &&
+	       gnutls_record_check_pending(conn->session) > 0;
+}
+
+_public_
 struct knot_tls_session *knot_tls_session_save(knot_tls_conn_t *conn)
 {
 	if (!knot_tls_session_available(conn)) {
