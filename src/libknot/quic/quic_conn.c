@@ -429,13 +429,15 @@ static void stream_outprocess(knot_quic_conn_t *conn, knot_quic_stream_t *stream
 int knot_quic_stream_recv_data(knot_quic_conn_t *conn, int64_t stream_id,
                                const uint8_t *data, size_t len, bool fin)
 {
-	if (len == 0 || conn == NULL || data == NULL) {
+	if (conn == NULL || data == NULL) {
 		return KNOT_EINVAL;
 	}
 
 	knot_quic_stream_t *stream = knot_quic_conn_get_stream(conn, stream_id, true);
 	if (stream == NULL) {
 		return KNOT_ENOENT;
+	} else if (len == 0) {
+		return ((!fin || stream->inbufs == NULL) ? KNOT_ESEMCHECK : KNOT_EOK);
 	}
 
 	struct iovec in = { (void *)data, len };
@@ -448,6 +450,11 @@ int knot_quic_stream_recv_data(knot_quic_conn_t *conn, int64_t stream_id,
 	}
 
 	if (fin && stream->inbufs == NULL) {
+		return KNOT_ESEMCHECK;
+	}
+
+	if (ngtcp2_conn_is_server(conn->conn) && stream->inbufs != NULL &&
+	    stream->inbufs->n_inbufs + (bool)(stream->inbuf.iov_len != 0) > MAX_MSGS_PER_STREAM) {
 		return KNOT_ESEMCHECK;
 	}
 

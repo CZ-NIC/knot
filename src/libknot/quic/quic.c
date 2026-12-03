@@ -345,7 +345,12 @@ static int recv_stream_data(ngtcp2_conn *conn, uint32_t flags,
 	int ret = knot_quic_stream_recv_data(ctx, stream_id, data, datalen,
 	                                     (flags & NGTCP2_STREAM_DATA_FLAG_FIN));
 
-	return ret == KNOT_EOK ? 0 : NGTCP2_ERR_CALLBACK_FAILURE;
+	if (ret == KNOT_ENOMEM) {
+		return NGTCP2_ERR_CALLBACK_FAILURE;
+	} else if (ret != KNOT_EOK) {
+		ctx->flags |= KNOT_QUIC_CONN_PROTOCOL_ERROR;
+	}
+	return 0;
 }
 
 static int acked_stream_data_offset_cb(ngtcp2_conn *conn, int64_t stream_id,
@@ -447,6 +452,7 @@ static void user_qlog(void *user_data, uint32_t flags, const void *data, size_t 
 
 static int conn_new(ngtcp2_conn **pconn, const ngtcp2_path *path, const ngtcp2_cid *scid,
                     const ngtcp2_cid *dcid, const ngtcp2_cid *odcid, uint32_t version,
+                    const uint8_t *token, size_t tokenlen, bool token_is_retry,
                     uint64_t now, uint64_t idle_timeout_ns,
                     knot_quic_conn_t *qconn, bool server, const ngtcp2_cid *retry_scid)
 {
@@ -508,7 +514,9 @@ static int conn_new(ngtcp2_conn **pconn, const ngtcp2_path *path, const ngtcp2_c
 	if (qtable->udp_payload_limit != 0) {
 		settings.max_tx_udp_payload_size = qtable->udp_payload_limit;
 	}
-
+	settings.token = token;
+	settings.tokenlen = tokenlen;
+	settings.token_type = (tokenlen > 0 ? (token_is_retry ? NGTCP2_TOKEN_TYPE_RETRY : NGTCP2_TOKEN_TYPE_NEW_TOKEN) : NGTCP2_TOKEN_TYPE_UNKNOWN);
 	settings.handshake_timeout = idle_timeout_ns; // NOTE setting handshake timeout to idle_timeout for simplicity
 	settings.no_pmtud = true;
 
@@ -575,8 +583,9 @@ int knot_quic_client(knot_quic_table_t *table, struct sockaddr_in6 *dest,
 	path.local.addr = (struct sockaddr *)via;
 	path.local.addrlen = addr_len((const struct sockaddr_in6 *)via);
 
-	int ret = conn_new(&conn->conn, &path, &dcid, &scid, NULL, NGTCP2_PROTO_VER_V1, now,
-	                   5000000000L, conn, false, NULL);
+	int ret = conn_new(&conn->conn, &path, &dcid, &scid, NULL, NGTCP2_PROTO_VER_V1,
+	                   NULL, 0, false,
+	                   now, 5000000000L, conn, false, NULL);
 	if (ret == KNOT_EOK) {
 		ret = tls_init_conn_session(conn, false);
 	}
@@ -700,8 +709,12 @@ int knot_quic_handle(knot_quic_table_t *table, knot_quic_reply_t *reply,
 				memcpy(&odcid, &dcid, sizeof(odcid));
 			}
 			if (ret != 0) {
-				ret = -QUIC_SEND_INVALID_TOKEN;
-				goto finish;
+				header.token = NULL;
+				header.tokenlen = 0;
+				if (retry_token || quic_require_retry(table)) {
+					ret = (retry_token ? -QUIC_SEND_INVALID_TOKEN : -QUIC_SEND_RETRY);
+					goto finish;
+				}
 			}
 		} else {
 			memcpy(&odcid, &dcid, sizeof(odcid));
@@ -725,6 +738,7 @@ int knot_quic_handle(knot_quic_table_t *table, knot_quic_reply_t *reply,
 		// After a Retry the client sends to the Retry's Source Connection
 		// ID, so that is this Initial's DCID, before the server chose its own.
 		ret = conn_new(&conn->conn, &path, &dcid, &scid, &odcid, decoded_cids.version,
+		               header.token, header.tokenlen, retry_token,
 		               now, idle_timeout, conn, true, retry_token ? &client_dcid : NULL);
 		if (ret >= 0) {
 			ret = tls_init_conn_session(conn, true);
@@ -956,6 +970,8 @@ static int send_special(knot_quic_table_t *quic_table, knot_quic_reply_t *rpl,
 			ngtcp2_ccerr_set_tls_alert(&ccerr, rpl->tls_alert, NULL, 0);
 		} else if (rpl->flags & KNOT_QUIC_ERR_EXCESSIVE_LOAD) {
 			ngtcp2_ccerr_set_application_error(&ccerr, KNOT_QUIC_ERR_EXCESSIVE_LOAD, NULL, 0);
+		} else if (rpl->flags & KNOT_QUIC_ERR_PROTOCOL) {
+			ngtcp2_ccerr_set_application_error(&ccerr, KNOT_QUIC_ERR_PROTOCOL, NULL, 0);
 		} else {
 			ngtcp2_ccerr_set_liberr(&ccerr, ret, NULL, 0);
 		}
@@ -1003,6 +1019,10 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 		return send_special(quic_table, reply, conn);
 	} else if (conn == NULL) {
 		return KNOT_EINVAL;
+	} else if (conn->flags & KNOT_QUIC_CONN_PROTOCOL_ERROR) {
+		reply->flags |= KNOT_QUIC_ERR_PROTOCOL;
+		reply->handle_ret = KNOT_QUIC_HANDLE_RET_CLOSE;
+		return send_special(quic_table, reply, conn);
 	} else if (conn->conn == NULL) {
 		return KNOT_EOK;
 	}
@@ -1028,6 +1048,19 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 		ret = send_stream(quic_table, reply, conn, stream_id,
 		                  uo->buf + uf, uo->len - uf - ignore_last,
 		                  fin, &sent);
+		if (ret == NGTCP2_ERR_STREAM_SHUT_WR || ret == NGTCP2_ERR_STREAM_NOT_FOUND) {
+			// The stream was reset, or is gone: a client's STOP_SENDING (RFC 9250
+			// 4.3.1) may arrive ahead of its query, in the same packet, so the
+			// answer meets a stream already reset. The transaction is abandoned
+			// and its answer dropped. Returning here instead kept the answer
+			// queued at the head of the streams, and every later send failed on
+			// it before writing anything: no ACK, no RESET_STREAM, no other
+			// stream's answer, until the client gave the connection up.
+			knot_quic_conn_stream_free(conn, stream_id);
+			ret = 1;
+			si++;
+			continue;
+		}
 		if (ret < 0) {
 			return ret;
 		}
