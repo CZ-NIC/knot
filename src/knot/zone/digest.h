@@ -43,8 +43,9 @@ int zone_contents_digest(zone_contents_t *contents,
  *
  * \param contents       Zone contents to be verified.
  * \param alg            Required algorithm of the ZONEMD.
+ * \param scheme         Required scheme of ZONEMD.
  */
-bool zone_contents_digest_exists(const zone_contents_t *contents, int alg);
+bool zone_contents_digest_exists(const zone_contents_t *contents, int alg, int scheme);
 
 /*!
  * \brief Verify zone dgest in ZONEMD record.

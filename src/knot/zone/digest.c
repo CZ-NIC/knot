@@ -31,6 +31,14 @@ void zone_contents_digest_clear(zone_contents_digest_t *dig)
 	memset(dig, 0, sizeof(*dig));
 }
 
+bool supported_zonemd(const knot_rdata_t *zonemd)
+{
+	int alg = knot_zonemd_algorithm(zonemd);
+	int sch = knot_zonemd_scheme(zonemd);
+	return ((alg == KNOT_ZONEMD_ALGORITHM_SHA384 || alg == KNOT_ZONEMD_ALGORITHM_SHA512) &&
+	        (sch == KNOT_ZONEMD_SCHEME_SIMPLE || sch == KNOT_ZONEMD_SCHEME_MERKLE3));
+}
+
 static int hash_cb(uint8_t *out, const uint8_t *in, size_t amount, void *ctx, int algorithm)
 {
 	(void)ctx;
@@ -186,7 +194,7 @@ int zone_contents_digest(zone_contents_t *contents,
 		free(ctx.buf);
 		return ret;
 	}
-	dnssec_binary_t res = { 0 };
+
 	if (scheme == ZONEMD_SCHEME_SIMPLE) {
 		ret = dnssec_digest_finish2(dctx->ctx, out);
 	} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
@@ -231,7 +239,7 @@ static bool all_zero(const uint8_t * const str, const size_t len)
 	return true;
 }
 
-bool zone_contents_digest_exists(const zone_contents_t *contents, int alg)
+bool zone_contents_digest_exists(const zone_contents_t *contents, int alg, int scheme)
 {
 	if (alg == 0) {
 		return true;
@@ -243,7 +251,8 @@ bool zone_contents_digest_exists(const zone_contents_t *contents, int alg)
 		return (zonemd == NULL || zonemd->count == 0);
 	}
 
-	if (zonemd == NULL || zonemd->count != 1 || knot_zonemd_algorithm(zonemd->rdata) != alg) {
+	if (zonemd == NULL || zonemd->count != 1 || knot_zonemd_algorithm(zonemd->rdata) != alg ||
+	    knot_zonemd_scheme(zonemd->rdata) != scheme) {
 		return false;
 	}
 
@@ -291,7 +300,7 @@ int zone_contents_digest_verify(zone_contents_t *contents, struct zone_update *u
 
 	knot_rdata_t *rr = zonemd->rdata, *supported = NULL;
 	for (int i = 0; i < zonemd->count; i++) {
-		if (knot_zonemd_scheme(rr) == KNOT_ZONEMD_SCHEME_SIMPLE &&
+		if (supported_zonemd(rr) &&
 		    knot_zonemd_digest_size(rr) > 0 &&
 		    knot_zonemd_soa_serial(rr) == soa_serial) {
 			supported = rr;

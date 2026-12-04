@@ -380,6 +380,8 @@ static int axfr_finalize(struct refresh_data *data)
 
 	val = conf_zone_get(data->conf, C_ZONEMD_GENERATE, data->zone->name);
 	unsigned digest_alg = conf_opt(&val);
+	val = conf_zone_get(data->conf, C_ZONEMD_SCHEME, data->zone->name);
+	unsigned digest_scheme = conf_opt(&val);
 
 	if (dnssec_enable) {
 		zone_sign_reschedule_t resch = { 0 };
@@ -387,7 +389,7 @@ static int axfr_finalize(struct refresh_data *data)
 		event_dnssec_reschedule(data->conf, data->zone, &resch, false);
 	} else if (digest_alg != ZONE_DIGEST_NONE) {
 		assert(zone_update_to(&up) != NULL);
-		ret = zone_update_add_digest(&up, digest_alg, false);
+		ret = zone_update_add_digest(&up, digest_alg, digest_scheme, false);
 	}
 	if (ret != KNOT_EOK) {
 		zone_update_clear(&up);
@@ -663,6 +665,8 @@ static int ixfr_finalize(struct refresh_data *data)
 
 	val = conf_zone_get(data->conf, C_ZONEMD_GENERATE, data->zone->name);
 	unsigned digest_alg = conf_opt(&val);
+	val = conf_zone_get(data->conf, C_ZONEMD_SCHEME, data->zone->name);
+	unsigned digest_scheme = conf_opt(&val);
 
 	if (dnssec_enable) {
 		ret = knot_dnssec_sign_update(&up, data->conf);
@@ -671,7 +675,7 @@ static int ixfr_finalize(struct refresh_data *data)
 			ret = zone_update_increment_soa(&up, data->conf);
 		}
 		if (ret == KNOT_EOK) {
-			ret = zone_update_add_digest(&up, digest_alg, false);
+			ret = zone_update_add_digest(&up, digest_alg, digest_scheme, false);
 		}
 	}
 	if (ret != KNOT_EOK) {

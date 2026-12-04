@@ -1016,6 +1016,8 @@ static int zone_txn_commit_l(zone_t *zone, _unused_ ctl_args_t *args)
 	bool dnssec_enable = conf_bool(&val);
 	val = conf_zone_get(conf(), C_ZONEMD_GENERATE, zone->name);
 	unsigned digest_alg = conf_opt(&val);
+	val = conf_zone_get(conf(), C_ZONEMD_SCHEME, zone->name);
+	unsigned digest_scheme = conf_opt(&val);
 	if (dnssec_enable) {
 		if (zone->control_update->flags & UPDATE_FULL) {
 			zone_sign_reschedule_t resch = { 0 };
@@ -1030,7 +1032,7 @@ static int zone_txn_commit_l(zone_t *zone, _unused_ ctl_args_t *args)
 			ret = zone_update_increment_soa(zone->control_update, conf());
 		}
 		if (ret == KNOT_EOK) {
-			ret = zone_update_add_digest(zone->control_update, digest_alg, false);
+			ret = zone_update_add_digest(zone->control_update, digest_alg, digest_scheme, false);
 		}
 	}
 	if (ret != KNOT_EOK) {

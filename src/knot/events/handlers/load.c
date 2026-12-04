@@ -108,6 +108,8 @@ int event_load(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 
 	val = conf_zone_get(conf, C_ZONEMD_GENERATE, zone->name);
 	unsigned digest_alg = conf_opt(&val);
+	val = conf_zone_get(conf, C_ZONEMD_SCHEME, zone->name);
+	unsigned digest_scheme = conf_opt(&val);
 	bool update_zonemd = (digest_alg != ZONE_DIGEST_NONE);
 
 	uint8_t db_instance = 0;
@@ -432,11 +434,11 @@ load_end:
 			// when changing stuff in zone file, the user is expected to bump SOA which invalidates ZONEMD
 			// when "incoming" no-DNSSEC ZONEMD doesn't match the signed content, it is the dnssec_enable case
 			// therefore we can believe that a ZONEMD matching metadata is valid
-			update_zonemd = !zone_contents_digest_exists(up.new_cont, digest_alg);
+			update_zonemd = !zone_contents_digest_exists(up.new_cont, digest_alg, digest_scheme);
 		} else {
 			// no-change check ensures validity of previous ZONEMD
 			// except for config change (algorithm etc)
-			update_zonemd = !zone_update_no_change(&up) || !zone_contents_digest_exists(up.new_cont, digest_alg);
+			update_zonemd = !zone_update_no_change(&up) || !zone_contents_digest_exists(up.new_cont, digest_alg, digest_scheme);
 		}
 
 		if (update_zonemd) {
@@ -444,7 +446,7 @@ load_end:
 				ret = zone_update_increment_soa(&up, conf);
 			}
 			if (ret == KNOT_EOK) {
-				ret = zone_update_add_digest(&up, digest_alg, false);
+				ret = zone_update_add_digest(&up, digest_alg, digest_scheme, false);
 			}
 			if (ret != KNOT_EOK) {
 				goto cleanup;
