@@ -3,6 +3,8 @@
  *  For more information, see <https://www.knot-dns.cz/>
  */
 
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tap/basic.h>
@@ -82,6 +84,23 @@ static void server_check(
 
 	int ret = knot_edns_cookie_server_check(sc, cc, &params);
 	is_int(code, ret, "server_check ret: %s", msg);
+}
+
+static knot_edns_cookie_t server_generate_at(
+	struct sockaddr_storage *c_addr, const uint8_t *s_secret, uint32_t timestamp,
+	const knot_edns_cookie_t *cc, const char *msg)
+{
+	knot_edns_cookie_params_t params = {
+		.version = KNOT_EDNS_COOKIE_VERSION,
+		.timestamp = timestamp,
+		.client_addr = c_addr,
+	};
+	memcpy(params.secret, s_secret, sizeof(params.secret));
+
+	knot_edns_cookie_t sc;
+	int ret = knot_edns_cookie_server_generate(&sc, cc, &params);
+	is_int(KNOT_EOK, ret, "server_generate ret: %s", msg);
+	return sc;
 }
 
 int main(int argc, char *argv[])
@@ -170,6 +189,29 @@ int main(int argc, char *argv[])
 	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_issue + 3601, "renewal: renewed cookie still valid", KNOT_EOK);
 	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_renew + 3600, "renewal: renewed cookie last old", KNOT_EOK);
 	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_renew + 3601, "renewal: renewed cookie too old", KNOT_ERANGE);
+
+	// Timestamp wrap-around in 2106 (RFC 9018 section 4.3, RFC 1982 arithmetic)
+
+	const int64_t wrap = (int64_t)UINT32_MAX + 1;
+	const int64_t fresh_offsets[] = { -3601, -3600, -301, -300, -1, 0, 1, 299, 300, 3599, 3600 };
+	for (size_t i = 0; i < ARRAY_SIZE(fresh_offsets); i++) {
+		uint32_t now = (uint32_t)(wrap + fresh_offsets[i]);
+		char msg[64];
+		(void)snprintf(msg, sizeof(msg), "wrap: fresh cookie at %+lld s", (long long)fresh_offsets[i]);
+		knot_edns_cookie_t sc_wrap = server_generate_at(&c6_sa, s_secret7, now, &cc, msg);
+		server_check(&c6_sa, s_secret7, &sc_wrap, &cc, now, msg, KNOT_EOK);
+	}
+
+	// Lifetime window crossing zero.
+
+	const uint32_t t_wrap_issue = (uint32_t)(wrap - 1000);
+	knot_edns_cookie_t sc_wrap = server_generate_at(&c6_sa, s_secret7, t_wrap_issue, &cc, "wrap: window");
+	server_check(&c6_sa, s_secret7, &sc_wrap, &cc, t_wrap_issue + 3600, "wrap: last old", KNOT_EOK);
+	server_check(&c6_sa, s_secret7, &sc_wrap, &cc, t_wrap_issue + 3601, "wrap: too old", KNOT_ERANGE);
+	const uint32_t t_wrap_issue2 = 100;
+	sc_wrap = server_generate_at(&c6_sa, s_secret7, t_wrap_issue2, &cc, "wrap: window future");
+	server_check(&c6_sa, s_secret7, &sc_wrap, &cc, t_wrap_issue2 - 300, "wrap: last new", KNOT_EOK);
+	server_check(&c6_sa, s_secret7, &sc_wrap, &cc, t_wrap_issue2 - 301, "wrap: too new", KNOT_ERANGE);
 
 	return 0;
 }
