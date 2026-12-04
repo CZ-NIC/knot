@@ -177,6 +177,7 @@ class Server(object):
         self.disable_notify = None
         self.journal_db_size = 20 * 1024 * 1024
         self.timer_db_size = 1 * 1024 * 1024
+        self.timer_db_sync = None
         self.kasp_db_size = 10 * 1024 * 1024
         self.catalog_db_size = 10 * 1024 * 1024
         self.quic_log = None
@@ -396,6 +397,10 @@ class Server(object):
         else:
             check_log("BUSY PORTS, START OF %s FAILED" % self.name)
 
+    def ctl_cmd(self, custom_parm=None):
+        '''Command prefix for control clients, including concurrent callers on a chosen socket.'''
+        return [self.control_bin, *self.ctl_params, *(self.ctl_sock_rnd() if custom_parm is None else custom_parm)]
+
     def ctl(self, cmd, wait=False, availability=True, read_result=False, do_backtrace=True, custom_parm=None):
         if custom_parm is None:
             custom_parm = self.ctl_sock_rnd()
@@ -417,9 +422,9 @@ class Server(object):
                 raise Failed("Unavailable remote control server='%s'" % self.name)
 
         # Send control command.
-        args = self.ctl_params + custom_parm + (self.control_wait if wait else []) + cmd.split()
+        args = self.ctl_cmd(custom_parm) + (self.control_wait if wait else []) + cmd.split()
         try:
-            check_call([self.control_bin] + args,
+            check_call(args,
                        stdout=open(self.dir + "/call.out", mode="a"),
                        stderr=open(self.dir + "/call.err", mode="a"))
         except CalledProcessError as e:
@@ -1780,7 +1785,7 @@ class Knot(Server):
         s.item_str("kasp-db-max-size", self.kasp_db_size)
         s.item_str("journal-db-max-size", self.journal_db_size)
         s.item_str("timer-db-max-size", self.timer_db_size)
-        s.item_str("timer-db-sync", random.choice(["shutdown", "immediate", "5", "3600"]))
+        s.item_str("timer-db-sync", self.timer_db_sync or random.choice(["shutdown", "immediate", "5", "3600"]))
         s.item_str("catalog-db-max-size", self.catalog_db_size)
         if len(self.redis_backends) > 0:
             s.item_list("zone-db-listen", map(lambda b: f"{b.addr}@{b.tls_port if b.tls else b.port}",
@@ -1917,6 +1922,27 @@ class Knot(Server):
             return sockpath
         else:
             return ["-s", sockpath]
+
+    def restart_with_confdb(self):
+        '''Keep subsequent control-socket configuration edits across cold starts.'''
+        self.stop()
+        self.use_confdb = True
+        self.gen_confile()
+        self.ctl("conf-import " + self.confile, availability=False)
+        self.start()
+
+    def crash(self):
+        '''Stop without a shutdown timer write. Reap before reopening the databases.'''
+        self.kill()
+        self.proc.wait(timeout=5)
+
+    def ctl_configure(self, *commands):
+        '''Apply live configuration edits on one control socket.'''
+        sock = self.ctl_sock_rnd()
+        self.ctl("conf-begin", custom_parm=sock)
+        for cmd in commands:
+            self.ctl(cmd, custom_parm=sock)
+        self.ctl("conf-commit", custom_parm=sock)
 
     def check_quic(self):
         res = run([self.daemon_bin, '-VV'], stdout=PIPE)
