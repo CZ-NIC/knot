@@ -159,5 +159,28 @@ int main(int argc, char *argv[])
 	server_check(&c6_sa, s_secret7, &sc, &cc, 1559741961 - 300, "last new", KNOT_EOK);
 	server_check(&c6_sa, s_secret7, &sc, &cc, 1559741961 - 301, "too new", KNOT_ERANGE);
 
+	// Server Cookie timestamp extraction
+
+	is_int(1559741961, knot_edns_cookie_timestamp(&sc), "timestamp: value");
+	is_int(0, knot_edns_cookie_timestamp(NULL), "timestamp: NULL cookie");
+	knot_edns_cookie_t sc_short = sc;
+	sc_short.len = KNOT_EDNS_COOKIE_SRVR_MIN_SIZE - 1;
+	is_int(0, knot_edns_cookie_timestamp(&sc_short), "timestamp: too short cookie");
+
+	// Server Cookie renewal (RFC 9018 section 4.3)
+
+	const uint32_t t_issue = 1559741961;
+	const uint32_t t_renew = t_issue + 1801; // More than half an hour old.
+	server_check(&c6_sa, s_secret7, &sc, &cc, t_renew, "renewal: old cookie still valid", KNOT_EOK);
+	ok((int32_t)(t_renew - knot_edns_cookie_timestamp(&sc)) > 1800, "renewal: old cookie is due for renewal");
+	knot_edns_cookie_t sc_renewed = server_generate_at(&c6_sa, s_secret7, t_renew, &cc, "renewal");
+	is_int(t_renew, knot_edns_cookie_timestamp(&sc_renewed), "renewal: fresh timestamp");
+	ok(memcmp(sc.data, sc_renewed.data, sc.len) != 0, "renewal: cookie changed");
+	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_renew, "renewal: fresh cookie valid", KNOT_EOK);
+	server_check(&c6_sa, s_secret7, &sc,         &cc, t_issue + 3601, "renewal: original cookie expired", KNOT_ERANGE);
+	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_issue + 3601, "renewal: renewed cookie still valid", KNOT_EOK);
+	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_renew + 3600, "renewal: renewed cookie last old", KNOT_EOK);
+	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_renew + 3601, "renewal: renewed cookie too old", KNOT_ERANGE);
+
 	return 0;
 }
