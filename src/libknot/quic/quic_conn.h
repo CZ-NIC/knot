@@ -92,6 +92,7 @@ typedef struct knot_quic_conn {
 	struct knot_quic_table *quic_table;
 
 	struct knot_quic_conn *next;
+	struct knot_creds *session_creds; // Immutable credentials installed on tls_session.
 } knot_quic_conn_t;
 
 typedef struct knot_quic_cid {

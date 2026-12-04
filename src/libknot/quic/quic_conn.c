@@ -327,6 +327,7 @@ void knot_quic_table_rem(knot_quic_conn_t *conn, knot_quic_table_t *table)
 	free(scids);
 
 	gnutls_deinit(conn->tls_session);
+	knot_creds_free(conn->session_creds);
 	ngtcp2_conn_del(conn->conn);
 	conn->conn = NULL;
 

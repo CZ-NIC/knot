@@ -22,20 +22,26 @@
 #include "contrib/macros.h"
 #include "contrib/openbsd/siphash.h"
 #include "contrib/sockaddr.h"
+#include "contrib/spinlock.h"
+#include "contrib/tolower.h"
 #include "contrib/string.h"
 #include "libknot/attribute.h"
 #include "libknot/error.h"
+#include "libknot/quic/session.h"
 #include "libknot/quic/tls.h"
 #include "libknot/quic/quic_conn.h"
 #include "libknot/wire.h"
 
 typedef struct knot_creds {
 	knot_atomic_ptr_t cert_creds; // Current credentials.
-	uint64_t creds_hash; // Hashed creds sources to detect changes.
-	gnutls_certificate_credentials_t cert_creds_prev; // Previous credentials (for pending connections).
+	uint64_t creds_hash; // Sources on a server; authentication context on a client session.
+	uint64_t chain, trust; // Fingerprints of an immutable certificate generation.
+	knot_spin_t lock;
+	size_t refs;
+	bool peer; // An immutable view with its own hostname and pin policy.
+	struct knot_creds *generation, *previous; // Own the published and previous certificate handles.
 	gnutls_anti_replay_t tls_anti_replay;
 	gnutls_datum_t tls_ticket_key;
-	bool peer;
 	const char *peer_hostnames[KNOT_TLS_MAX_PINS + 1];
 	const uint8_t *peer_pins[KNOT_TLS_MAX_PINS + 1];
 } knot_creds_t;
@@ -71,7 +77,8 @@ static void tls_session_ticket_key_free(gnutls_datum_t *ticket)
 	gnutls_free(ticket->data);
 }
 
-static int self_key(gnutls_x509_privkey_t *privkey, const char *key_file, int uid, int gid)
+static int self_key(gnutls_x509_privkey_t *privkey, const char *key_file, int uid, int gid,
+                    SIPHASH_CTX *sources)
 {
 	gnutls_datum_t data = { 0 };
 
@@ -124,6 +131,8 @@ static int self_key(gnutls_x509_privkey_t *privkey, const char *key_file, int ui
 		goto finish;
 	}
 
+	// Use the key bytes actually imported or generated, without reopening the file.
+	SipHash24_Update(sources, data.data, data.size);
 finish:
 	if (fd > -1) {
 		close(fd);
@@ -137,7 +146,7 @@ finish:
 }
 
 static int self_signed_cert(gnutls_certificate_credentials_t tls_cert,
-                            const char *key_file, int uid, int gid)
+                            const char *key_file, int uid, int gid, SIPHASH_CTX *sources)
 {
 	gnutls_x509_privkey_t privkey = NULL;
 	gnutls_x509_crt_t cert = NULL;
@@ -161,7 +170,7 @@ static int self_signed_cert(gnutls_certificate_credentials_t tls_cert,
 #define CHK(cmd) if ((ret = (cmd)) != GNUTLS_E_SUCCESS) { goto finish; }
 #define NOW_DAYS(days) (time(NULL) + 24 * 3600 * (days))
 
-	CHK(self_key(&privkey, key_file, uid, gid));
+	CHK(self_key(&privkey, key_file, uid, gid, sources));
 
 	CHK(gnutls_x509_crt_init(&cert));
 	CHK(gnutls_x509_crt_set_version(cert, 3));
@@ -194,6 +203,72 @@ finish:
 	return ret;
 }
 
+static knot_creds_t *creds_new(void)
+{
+	knot_creds_t *creds = calloc(1, sizeof(*creds));
+	if (creds != NULL) {
+		knot_spin_init(&creds->lock);
+		ATOMIC_INIT(creds->cert_creds, NULL);
+		creds->refs = 1;
+	}
+	return creds;
+}
+
+static knot_creds_t *creds_snapshot(const knot_creds_t *local, bool keep_peer)
+{
+	knot_creds_t *creds = (knot_creds_t *)local;
+	if (creds == NULL) {
+		return NULL;
+	}
+	// A publisher and a peer can both refer to a generation, which itself
+	// owns its certificates and never changes. Lock only to acquire the ref.
+	knot_spin_lock(&creds->lock);
+	knot_creds_t *snap = (keep_peer && creds->peer) ? NULL : creds->generation;
+	if (snap != NULL) {
+		knot_spin_lock(&snap->lock);
+		snap->refs++;
+		knot_spin_unlock(&snap->lock);
+	} else {
+		snap = creds;
+		snap->refs++;
+	}
+	knot_spin_unlock(&creds->lock);
+	return snap;
+}
+
+_public_
+struct knot_creds *knot_creds_snapshot(const struct knot_creds *local)
+{
+	return creds_snapshot(local, false);
+}
+
+_public_
+uint64_t knot_creds_peer_key(const struct knot_creds *snap,
+                             const char *const names[KNOT_TLS_MAX_PINS],
+                             const uint8_t *const pins[KNOT_TLS_MAX_PINS])
+{
+	uint64_t key[] = { snap != NULL ? snap->chain : 0, 0, 0, 0 };
+	// Verification accepts any match in each list. Trust anchors only take
+	// part in the handshake when certificate hostname verification is on.
+	if (snap != NULL && names != NULL && names[0] != NULL) {
+		key[1] = snap->trust;
+	}
+	for (unsigned i = 0; names != NULL && i < KNOT_TLS_MAX_PINS && names[i] != NULL; i++) {
+		SIPHASH_CTX ctx;
+		SIPHASH_KEY zero = { 0 };
+		SipHash24_Init(&ctx, &zero);
+		for (const char *p = names[i]; *p != '\0'; p++) {
+			uint8_t lower = knot_tolower(*p);
+			SipHash24_Update(&ctx, &lower, 1);
+		}
+		key[2] += SipHash24_End(&ctx);
+	}
+	for (unsigned i = 0; pins != NULL && i < KNOT_TLS_MAX_PINS && pins[i] != NULL; i++) {
+		key[3] += SipHash24_Key0(pins[i], KNOT_TLS_PIN_LEN);
+	}
+	return SipHash24_Key0(key, sizeof(key));
+}
+
 _public_
 int knot_creds_init(struct knot_creds **out,
                     const char *key_file,
@@ -207,7 +282,7 @@ int knot_creds_init(struct knot_creds **out,
 		return KNOT_EINVAL;
 	}
 
-	knot_creds_t *creds = calloc(1, sizeof(*creds));
+	knot_creds_t *creds = creds_new();
 	if (creds == NULL) {
 		return KNOT_ENOMEM;
 	}
@@ -241,22 +316,24 @@ struct knot_creds *knot_creds_init_peer(const struct knot_creds *local_creds,
                                         const char *const peer_hostnames[KNOT_TLS_MAX_PINS],
                                         const uint8_t *const peer_pins[KNOT_TLS_MAX_PINS])
 {
-	knot_creds_t *creds = calloc(1, sizeof(*creds));
+	knot_creds_t *creds = creds_new();
 	if (creds == NULL) {
 		return NULL;
 	}
 
-	if (local_creds != NULL) {
-		creds->peer = true;
-		ATOMIC_INIT(creds->cert_creds, ATOMIC_GET(local_creds->cert_creds));
+	creds->peer = true;
+	creds->generation = knot_creds_snapshot(local_creds);
+	creds->creds_hash = knot_creds_peer_key(creds->generation, peer_hostnames, peer_pins);
+	if (creds->generation != NULL) {
+		ATOMIC_SET(creds->cert_creds, ATOMIC_GET(creds->generation->cert_creds));
 	} else {
 		gnutls_certificate_credentials_t new_creds;
 		int ret = gnutls_certificate_allocate_credentials(&new_creds);
 		if (ret != GNUTLS_E_SUCCESS) {
-			free(creds);
+			knot_creds_free(creds);
 			return NULL;
 		}
-		ATOMIC_INIT(creds->cert_creds, new_creds);
+		ATOMIC_SET(creds->cert_creds, new_creds);
 	}
 
 	if (peer_pins != NULL) {
@@ -279,11 +356,14 @@ static int creds_cert(gnutls_certificate_credentials_t creds,
 	int ret = gnutls_certificate_get_x509_crt(creds, 0, &certs, &cert_count);
 	if (ret == GNUTLS_E_SUCCESS) {
 		if (cert_count == 0) {
-			gnutls_x509_crt_deinit(*certs);
+			gnutls_free(certs);
 			return KNOT_ENOENT;
 		}
 		*cert = *certs;
-		free(certs);
+		for (unsigned i = 1; i < cert_count; i++) {
+			gnutls_x509_crt_deinit(certs[i]);
+		}
+		gnutls_free(certs);
 		return KNOT_EOK;
 	}
 	return KNOT_ERROR;
@@ -312,17 +392,12 @@ static void hash_file(SIPHASH_CTX *ctx, const char *file_name)
 	close(fd);
 }
 
-static uint64_t creds_hash(const char *key_file,
-                           const char *cert_file,
-                           const char **ca_files,
-                           bool system_ca)
+static SIPHASH_CTX cert_sources(const char *cert_file, const char **ca_files, bool system_ca)
 {
 	SIPHASH_CTX ctx;
 	SIPHASH_KEY key = { 0 };
 	SipHash24_Init(&ctx, &key);
 
-	assert(key_file);
-	hash_file(&ctx, key_file);
 	if (cert_file != NULL) {
 		hash_file(&ctx, cert_file);
 	}
@@ -335,7 +410,46 @@ static uint64_t creds_hash(const char *key_file,
 		SipHash24_Update(&ctx, "\x01", 1);
 	}
 
-	return SipHash24_End(&ctx);
+	return ctx;
+}
+
+// Fingerprint loaded material, not the path, PEM encoding, or just the leaf's public key.
+static int cert_keys(knot_creds_t *gen, gnutls_certificate_credentials_t material)
+{
+	SIPHASH_CTX chain;
+	SIPHASH_KEY zero = { 0 };
+	SipHash24_Init(&chain, &zero);
+	unsigned count = 0;
+	gnutls_datum_t der;
+	int ret;
+	while ((ret = gnutls_certificate_get_crt_raw(material, 0, count, &der)) == GNUTLS_E_SUCCESS) {
+		SipHash24_Update(&chain, der.data, der.size);
+		count++;
+	}
+	if (count == 0 || ret != GNUTLS_E_REQUESTED_DATA_NOT_AVAILABLE) {
+		return KNOT_EBADCERT;
+	}
+	gen->chain = SipHash24_End(&chain);
+
+	gnutls_x509_trust_list_t list;
+	gnutls_certificate_get_trust_list(material, &list);
+	gnutls_x509_trust_list_iter_t it = NULL;
+	gnutls_x509_crt_t crt;
+	while ((ret = gnutls_x509_trust_list_iter_get_ca(list, &it, &crt)) == GNUTLS_E_SUCCESS) {
+		ret = gnutls_x509_crt_export2(crt, GNUTLS_X509_FMT_DER, &der);
+		gnutls_x509_crt_deinit(crt);
+		if (ret != GNUTLS_E_SUCCESS) {
+			gnutls_x509_trust_list_iter_deinit(it);
+			return KNOT_EBADCERT;
+		}
+		gen->trust += SipHash24_Key0(der.data, der.size);
+		gnutls_free(der.data);
+	}
+	if (ret != GNUTLS_E_REQUESTED_DATA_NOT_AVAILABLE) {
+		gnutls_x509_trust_list_iter_deinit(it);
+		return KNOT_EBADCERT;
+	}
+	return KNOT_EOK;
 }
 
 _public_
@@ -351,8 +465,13 @@ int knot_creds_update(struct knot_creds *creds,
 		return KNOT_EINVAL;
 	}
 
-	uint64_t new_hash = creds_hash(key_file, cert_file, ca_files, system_ca);
-	if (creds->creds_hash == new_hash) {
+	// Keep the initial CA fingerprint. A subsequent reload must detect a CA
+	// replaced after this load, even if self_key() had to create the key file.
+	SIPHASH_CTX sources = cert_sources(cert_file, ca_files, system_ca);
+	SIPHASH_CTX check = sources;
+	hash_file(&check, key_file);
+	uint64_t new_hash = SipHash24_End(&check);
+	if (creds->generation != NULL && creds->creds_hash == new_hash) {
 		return KNOT_EOK;
 	}
 
@@ -367,7 +486,8 @@ int knot_creds_update(struct knot_creds *creds,
 		                                           cert_file, key_file,
 		                                           GNUTLS_X509_FMT_PEM);
 	} else {
-		ret = self_signed_cert(new_creds, key_file, uid, gid);
+		ret = self_signed_cert(new_creds, key_file, uid, gid, &sources);
+		new_hash = SipHash24_End(&sources);
 	}
 	if (ret != GNUTLS_E_SUCCESS) {
 		gnutls_certificate_free_credentials(new_creds);
@@ -390,11 +510,27 @@ int knot_creds_update(struct knot_creds *creds,
 		}
 	}
 
-	if (creds->cert_creds_prev != NULL) {
-		gnutls_certificate_free_credentials(creds->cert_creds_prev);
+	knot_creds_t *gen = creds_new();
+	if (gen == NULL) {
+		gnutls_certificate_free_credentials(new_creds);
+		return KNOT_ENOMEM;
 	}
-	creds->cert_creds_prev = ATOMIC_XCHG(creds->cert_creds, new_creds);
+	ATOMIC_SET(gen->cert_creds, new_creds);
+	ret = cert_keys(gen, new_creds);
+	if (ret != KNOT_EOK) {
+		knot_creds_free(gen);
+		return ret;
+	}
+	// A directly installed generation has the same authentication policy
+	// as a peer view with no hostnames and no pins.
+	gen->creds_hash = knot_creds_peer_key(gen, NULL, NULL);
+	knot_creds_free(creds->previous);
+	knot_spin_lock(&creds->lock);
+	creds->previous = creds->generation;
+	creds->generation = gen;
+	ATOMIC_SET(creds->cert_creds, new_creds);
 	creds->creds_hash = new_hash;
+	knot_spin_unlock(&creds->lock);
 
 	return KNOT_EOK;
 }
@@ -406,7 +542,10 @@ int knot_creds_cert(struct knot_creds *creds, struct gnutls_x509_crt_int **cert)
 		return KNOT_EINVAL;
 	}
 
-	return creds_cert(ATOMIC_GET(creds->cert_creds), cert);
+	knot_creds_t *snapshot = knot_creds_snapshot(creds);
+	int ret = creds_cert(ATOMIC_GET(snapshot->cert_creds), cert);
+	knot_creds_free(snapshot);
+	return ret;
 }
 
 _public_
@@ -416,13 +555,20 @@ void knot_creds_free(struct knot_creds *creds)
 		return;
 	}
 
-	if (!creds->peer && ATOMIC_GET(creds->cert_creds) != NULL) {
-		gnutls_certificate_free_credentials(ATOMIC_GET(creds->cert_creds));
-		ATOMIC_DEINIT(creds->cert_creds);
-		if (creds->cert_creds_prev != NULL) {
-			gnutls_certificate_free_credentials(creds->cert_creds_prev);
-		}
+	knot_spin_lock(&creds->lock);
+	bool last = --creds->refs == 0;
+	knot_spin_unlock(&creds->lock);
+	if (!last) {
+		return;
 	}
+	if (creds->generation != NULL) {
+		knot_creds_free(creds->generation);
+		knot_creds_free(creds->previous);
+	} else if (ATOMIC_GET(creds->cert_creds) != NULL) {
+		gnutls_certificate_free_credentials(ATOMIC_GET(creds->cert_creds));
+	}
+	ATOMIC_DEINIT(creds->cert_creds);
+	knot_spin_destroy(&creds->lock);
 	gnutls_anti_replay_deinit(creds->tls_anti_replay);
 	if (creds->tls_ticket_key.data != NULL) {
 		tls_session_ticket_key_free(&creds->tls_ticket_key);
@@ -450,11 +596,9 @@ static int ticket_hook_quic(gnutls_session_t session, unsigned int htype, unsign
 	return 0;
 }
 
-_public_
-int knot_tls_session(struct gnutls_session_int **session,
-                     struct knot_creds *creds,
-                     struct gnutls_priority_st *priority,
-                     knot_tls_flag_t flags)
+int tls_session_init(gnutls_session_t *session, struct knot_creds *creds,
+                     gnutls_priority_t priority, knot_tls_flag_t flags,
+                     struct knot_creds **installed)
 {
 	if (session == NULL || creds == NULL || priority == NULL) {
 		return KNOT_EINVAL;
@@ -505,14 +649,31 @@ int knot_tls_session(struct gnutls_session_int **session,
 		if (server) {
 			gnutls_anti_replay_enable(*session, creds->tls_anti_replay);
 		}
+		// Install and retain the same generation. A peer view also carries
+		// its immutable authentication policy, which is part of ticket identity.
+		knot_creds_t *material = installed ? creds_snapshot(creds, true) : creds;
 		ret = gnutls_credentials_set(*session, GNUTLS_CRD_CERTIFICATE,
-		                             ATOMIC_GET(creds->cert_creds));
+		                             ATOMIC_GET(material->cert_creds));
+		if (installed != NULL) {
+			if (ret == GNUTLS_E_SUCCESS) {
+				*installed = material;
+			} else {
+				knot_creds_free(material);
+			}
+		}
 	}
 	if (ret != GNUTLS_E_SUCCESS) {
 		gnutls_deinit(*session);
 		*session = NULL;
 	}
 	return ret == GNUTLS_E_SUCCESS ? KNOT_EOK : KNOT_ERROR;
+}
+
+_public_
+int knot_tls_session(struct gnutls_session_int **session, struct knot_creds *creds,
+                     struct gnutls_priority_st *priority, knot_tls_flag_t flags)
+{
+	return tls_session_init(session, creds, priority, flags, NULL);
 }
 
 _public_
@@ -655,5 +816,8 @@ int knot_tls_cert_check(struct gnutls_session_int *session,
 _public_
 uint64_t knot_creds_hash(struct knot_creds *creds)
 {
-	return creds->creds_hash;
+	knot_spin_lock(&creds->lock);
+	uint64_t hash = creds->creds_hash;
+	knot_spin_unlock(&creds->lock);
+	return hash;
 }

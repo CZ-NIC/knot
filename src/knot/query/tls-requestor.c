@@ -3,27 +3,32 @@
  *  For more information, see <https://www.knot-dns.cz/>
  */
 
+#include <gnutls/gnutls.h>
 #include <string.h>
 
 #include "knot/query/tls-requestor.h"
 #include "knot/query/requestor.h"
 #include "libknot/error.h"
+#include "libknot/quic/session.h"
 #include "libknot/quic/tls.h"
 #include "contrib/conn_pool.h"
+#include "contrib/net.h"
 
 #define TLS_LOG_PREFIX "TLS requestor"
 
-int knot_tls_req_ctx_init(knot_tls_req_ctx_t *ctx,
-                          int fd,
-                          const struct sockaddr_storage *remote,
-                          const struct sockaddr_storage *local,
-                          const struct knot_creds *local_creds,
-                          const char *const peer_hostnames[RMT_MAX_PINS],
-                          const uint8_t *const peer_pins[RMT_MAX_PINS],
-                          bool *reused_fd,
-                          int io_timeout_ms)
+// Observe writes, including the ClientHello. GnuTLS can fail locally before
+// its first write, or reject the handshake after the peer has answered.
+static ssize_t tls_push(gnutls_transport_ptr_t ptr, const giovec_t *iov, int count)
 {
-	struct knot_creds *creds = knot_creds_init_peer(local_creds, peer_hostnames, peer_pins);
+	knot_request_t *request = ptr;
+	struct msghdr msg = { .msg_iov = (struct iovec *)iov, .msg_iovlen = count };
+	return net_try_sendmsg(request->fd, &msg, &request->attempted);
+}
+
+int knot_tls_req_ctx_init(knot_request_t *request, bool *reused_fd, int io_timeout_ms)
+{
+	knot_tls_req_ctx_t *ctx = &request->tls_req_ctx;
+	struct knot_creds *creds = knot_creds_init_peer(request->creds, request->hostnames, request->pins);
 	if (creds == NULL) {
 		return KNOT_ENOMEM;
 	}
@@ -36,19 +41,24 @@ int knot_tls_req_ctx_init(knot_tls_req_ctx_t *ctx,
 		return KNOT_ENOMEM;
 	}
 
-	ctx->conn = knot_tls_conn_new(ctx->ctx, fd);
+	ctx->conn = knot_tls_conn_new(ctx->ctx, request->fd);
 	if (ctx->conn == NULL) {
 		knot_tls_req_ctx_deinit(ctx);
 		return KNOT_ERROR;
 	}
 
-	intptr_t sessticket = conn_pool_get(global_sessticket_pool, local, remote, NULL);
+	gnutls_transport_set_ptr2(ctx->conn->session, (gnutls_transport_ptr_t)(intptr_t)request->fd, request);
+	gnutls_transport_set_vec_push_function(ctx->conn->session, tls_push);
+
+	intptr_t sessticket = conn_pool_get_ticket(global_sessticket_pool, &request->source, &request->remote,
+	                                           tls_ticket_matches, knot_creds_hash(ctx->conn->session_creds));
 	if (sessticket != CONN_POOL_FD_INVALID) {
 		int ret = knot_tls_session_load(ctx->conn, (void *)sessticket);
 		log_debug(TLS_LOG_PREFIX ", loading session %p", (void *)sessticket);
 		if (ret != KNOT_EOK) {
-			global_sessticket_pool->close_cb(sessticket);
-			sessticket = CONN_POOL_FD_INVALID;
+			if (ret == KNOT_EINVAL) { // Incompatible ticket; load didn't consume it.
+				global_sessticket_pool->close_cb(sessticket);
+			}
 		} else if (reused_fd != NULL) {
 			*reused_fd = true;
 		}
@@ -77,10 +87,10 @@ void knot_tls_req_ctx_maint(knot_tls_req_ctx_t *ctx, struct knot_request *r)
 void knot_tls_req_ctx_deinit(knot_tls_req_ctx_t *ctx)
 {
 	if (ctx != NULL) {
+		knot_tls_conn_del(ctx->conn);
 		if (ctx->ctx != NULL) {
 			knot_creds_free(ctx->ctx->creds);
 		}
-		knot_tls_conn_del(ctx->conn);
 		knot_tls_ctx_free(ctx->ctx);
 		memset(ctx, 0, sizeof(*ctx));
 	}

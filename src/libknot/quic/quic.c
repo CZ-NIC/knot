@@ -22,7 +22,7 @@
 
 #include "contrib/macros.h"
 #include "contrib/sockaddr.h"
-#include "contrib/ucw/lists.h"
+#include "libknot/quic/session.h"
 #include "libknot/endian.h"
 #include "libknot/errcode.h"
 #include "libknot/dnssec/random.h"
@@ -46,13 +46,6 @@
 #define ngtcp2_conn_get_local_transport_params2 ngtcp2_conn_get_local_transport_params
 #endif
 
-typedef struct knot_tls_session {
-	node_t n;
-	gnutls_datum_t tls_session;
-	size_t quic_params_len;
-	uint8_t quic_params[sizeof(ngtcp2_transport_params)];
-} knot_tls_session_t;
-
 static unsigned addr_len(const struct sockaddr_in6 *ss)
 {
 	return (ss->sin6_family ==  AF_INET6 ?
@@ -73,7 +66,7 @@ struct knot_tls_session *knot_quic_session_save(knot_quic_conn_t *conn)
 		return NULL;
 	}
 
-	knot_tls_session_t *session = malloc(sizeof(*session));
+	knot_tls_session_t *session = malloc(sizeof(*session) + sizeof(ngtcp2_transport_params));
 	if (session == NULL) {
 		return NULL;
 	}
@@ -83,12 +76,14 @@ struct knot_tls_session *knot_quic_session_save(knot_quic_conn_t *conn)
 		free(session);
 		return NULL;
 	}
+	session->auth = knot_creds_hash(conn->session_creds);
 	conn->flags |= KNOT_QUIC_CONN_SESSION_TAKEN;
 
 	ngtcp2_ssize ret2 =
 		ngtcp2_conn_encode_0rtt_transport_params(conn->conn, session->quic_params,
-		                                         sizeof(session->quic_params));
+		                                         sizeof(ngtcp2_transport_params));
 	if (ret2 < 0) {
+		gnutls_free(session->tls_session.data);
 		free(session);
 		return NULL;
 	}
@@ -100,7 +95,7 @@ struct knot_tls_session *knot_quic_session_save(knot_quic_conn_t *conn)
 _public_
 int knot_quic_session_load(knot_quic_conn_t *conn, struct knot_tls_session *session)
 {
-	if (session == NULL || (conn != NULL && session->quic_params_len == 0)) {
+	if (session == NULL || (conn != NULL && !quic_ticket_matches(session, knot_creds_hash(conn->session_creds)))) {
 		return KNOT_EINVAL;
 	}
 
@@ -135,10 +130,11 @@ static ngtcp2_conn *get_conn(ngtcp2_crypto_conn_ref *conn_ref)
 
 static int tls_init_conn_session(knot_quic_conn_t *conn, bool server)
 {
-	int ret = knot_tls_session(&conn->tls_session, conn->quic_table->creds,
+	int ret = tls_session_init(&conn->tls_session, conn->quic_table->creds,
 	                           conn->quic_table->priority,
 	                           (server ? KNOT_TLS_SERVER : KNOT_TLS_CLIENT) |
-	                           KNOT_TLS_QUIC | KNOT_TLS_DNS | KNOT_TLS_EARLY_DATA);
+	                           KNOT_TLS_QUIC | KNOT_TLS_DNS | KNOT_TLS_EARLY_DATA,
+	                           &conn->session_creds);
 	if (ret != KNOT_EOK) {
 		return TLS_CALLBACK_ERR;
 	}
@@ -297,8 +293,8 @@ static int handshake_completed_cb(ngtcp2_conn *conn, void *user_data)
 	knot_quic_conn_rem_odcid(ctx);
 
 	if (!ngtcp2_conn_is_server(conn)) {
-		return knot_tls_pin_check(ctx->tls_session, ctx->quic_table->creds) == KNOT_EOK
-		       && knot_tls_cert_check(ctx->tls_session, ctx->quic_table->creds) == KNOT_EOK
+		return knot_tls_pin_check(ctx->tls_session, ctx->session_creds) == KNOT_EOK
+		       && knot_tls_cert_check(ctx->tls_session, ctx->session_creds) == KNOT_EOK
 		               ? 0
 		               : NGTCP2_ERR_CALLBACK_FAILURE;
 	} else {
@@ -578,7 +574,7 @@ int knot_quic_client(knot_quic_table_t *table, struct sockaddr_in6 *dest,
 
 	knot_quic_conn_t *conn = quic_table_add(NULL, &dcid, table);
 	if (conn == NULL) {
-		return ENOMEM;
+		return KNOT_ENOMEM;
 	}
 
 	ngtcp2_path path;

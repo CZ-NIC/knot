@@ -184,7 +184,7 @@ int uq_send_sweep(struct knot_quic_reply *r)
 		.msg_controllen = sizeof(cmsg),
 	};
 
-	int ret = net_msg_send(fd, &msg, 0);
+	int ret = net_msg_send(fd, &msg, 0, NULL);
 	if (ret < 0) {
 		return ret;
 	} else if (ret == r->out_payload->iov_len) {

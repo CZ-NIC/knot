@@ -110,6 +110,8 @@ libknot.so.17 libknot17 #MINVER#
  knot_creds_hash@Base 3.6.0
  knot_creds_init@Base 3.6.0
  knot_creds_init_peer@Base 3.6.0
+ knot_creds_peer_key@Base 3.7.0
+ knot_creds_snapshot@Base 3.7.0
  knot_creds_update@Base 3.6.0
  knot_ctl_accept@Base 3.6.0
  knot_ctl_alloc@Base 3.6.0

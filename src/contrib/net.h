@@ -62,7 +62,13 @@ int net_bound_socket(int type, const struct sockaddr_storage *addr,
  * \return socket or error code
  */
 int net_connected_socket(int type, const struct sockaddr_storage *dst_addr,
-                         const struct sockaddr_storage *src_add, const char *src_dev);
+                         const struct sockaddr_storage *src_addr, const char *src_dev);
+
+/*! As net_connected_socket(), optionally waiting for connect completion (timeout in ms).
+ *  Report a started connection or destination failure, as opposed to a local setup failure. */
+int net_connected_socket_ex(int type, const struct sockaddr_storage *dst_addr,
+                            const struct sockaddr_storage *src_addr, const char *src_dev,
+                            const int *connect_timeout, bool *attempted);
 
 /*!
  * \brief Tell kernel to send ECN bits thru CMSG on packet receival.
@@ -176,12 +182,16 @@ ssize_t net_base_send(int sock, const uint8_t *buffer, size_t size,
 ssize_t net_base_recv(int sock, uint8_t *buffer, size_t size,
                       struct sockaddr_storage *addr, int timeout_ms);
 
+/*! A single sendmsg() without SIGPIPE. Preserve syscall result and errno for TLS.
+ *  If supplied, set attempted on a write or a destination error; never clear it. */
+ssize_t net_try_sendmsg(int fd, struct msghdr *msg, bool *attempted);
+
 /*!
  * \brief Send a message with prepared msghdr structure.
  *
- * \see net_base_send
+ * \see net_base_send, net_try_sendmsg
  */
-ssize_t net_msg_send(int sock, struct msghdr *msg, int timeout_ms);
+ssize_t net_msg_send(int sock, struct msghdr *msg, int timeout_ms, bool *attempted);
 
 /*!
  * \brief Receive a message into msghdr structure.
@@ -229,6 +239,9 @@ ssize_t net_stream_recv(int sock, uint8_t *buffer, size_t size, int timeout_ms);
  * \see net_base_send
  */
 ssize_t net_dns_tcp_send(int sock, const uint8_t *buffer, size_t size, int timeout_ms);
+
+/*! As net_dns_tcp_send(), reporting writes and destination errors as in net_try_sendmsg(). */
+ssize_t net_dns_tcp_send_ex(int sock, const uint8_t *buffer, size_t size, int timeout_ms, bool *attempted);
 
 /*!
  * \brief Receive a DNS message from a TCP socket.

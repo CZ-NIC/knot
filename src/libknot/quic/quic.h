@@ -65,7 +65,8 @@ bool knot_quic_session_available(knot_quic_conn_t *conn);
 struct knot_tls_session *knot_quic_session_save(knot_quic_conn_t *conn);
 
 /*!
- * \brief Loads data needed for session resumption.
+ * \brief Loads and consumes a session ticket (or just frees it if conn is NULL).
+ *        KNOT_EINVAL indicates an incompatible ticket; the caller still owns it.
  *
  * \param conn     QUIC connection.
  * \param session  QUIC session context.

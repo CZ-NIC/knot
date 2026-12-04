@@ -245,9 +245,40 @@ int net_bound_socket(int type, const struct sockaddr_storage *addr,
 	return sock;
 }
 
-int net_connected_socket(int type, const struct sockaddr_storage *dst_addr,
-                         const struct sockaddr_storage *src_addr, const char *src_dev)
+// A failure reported for the destination, rather than local resource or permission errors.
+static bool destination_error(int err)
 {
+	return err == ECONNREFUSED || err == ECONNRESET || err == ETIMEDOUT ||
+	       err == EHOSTDOWN || err == EHOSTUNREACH || err == ENETUNREACH;
+}
+
+// Only for a freshly opened socket whose connect() returned EINPROGRESS.
+static int connect_result(int sock, int timeout_ms)
+{
+	struct pollfd pfd = { .fd = sock, .events = POLLOUT };
+	knot_millis_t end = knot_millis_now() + MAX(timeout_ms, 0);
+	int ret;
+	while ((ret = poll(&pfd, 1, timeout_ms)) < 0 && errno == EINTR) {
+		if (timeout_ms >= 0) {
+			knot_millis_t now = knot_millis_now();
+			timeout_ms = end > now ? end - now : 0;
+		}
+	}
+	if (ret <= 0) {
+		return ret == 0 ? ETIMEDOUT : errno;
+	}
+	int err = 0;
+	socklen_t len = sizeof(err);
+	return getsockopt(sock, SOL_SOCKET, SO_ERROR, &err, &len) == 0 ? err : errno;
+}
+
+int net_connected_socket_ex(int type, const struct sockaddr_storage *dst_addr,
+                            const struct sockaddr_storage *src_addr, const char *src_dev,
+                            const int *connect_timeout, bool *attempted)
+{
+	if (attempted != NULL) {
+		*attempted = false;
+	}
 	if (dst_addr == NULL) {
 		return KNOT_EINVAL;
 	}
@@ -271,13 +302,33 @@ int net_connected_socket(int type, const struct sockaddr_storage *dst_addr,
 	/* Connect to destination. */
 	int ret = connect(sock, (const struct sockaddr *)dst_addr,
 	                  sockaddr_len(dst_addr));
-	if (ret != 0 && errno != EINPROGRESS) {
-		ret = knot_map_errno();
-		close(sock);
-		return ret;
+	int err = ret == 0 ? 0 : errno;
+	// A Unix destination path can be unresolvable, point to an incompatible
+	// socket, or (on Linux) reach a stream listener with a full accept queue.
+	bool unix_rejected = dst_addr->ss_family == AF_UNIX &&
+	                     (err == ENOTDIR || err == ELOOP || err == EPROTOTYPE ||
+	                      (type == SOCK_STREAM && err == EAGAIN));
+	if (err == EINPROGRESS) {
+		err = connect_timeout == NULL ? 0 : connect_result(sock, *connect_timeout);
 	}
-
+	if (err != 0) {
+		if (attempted != NULL) {
+			*attempted = unix_rejected || destination_error(err) ||
+			             (dst_addr->ss_family == AF_UNIX && err == ENOENT);
+		}
+		close(sock);
+		return err == ETIMEDOUT ? KNOT_ETIMEOUT : knot_map_errno_code(err);
+	}
+	if (attempted != NULL) {
+		*attempted = true;
+	}
 	return sock;
+}
+
+int net_connected_socket(int type, const struct sockaddr_storage *dst_addr,
+                         const struct sockaddr_storage *src_addr, const char *src_dev)
+{
+	return net_connected_socket_ex(type, dst_addr, src_addr, src_dev, NULL, NULL);
 }
 
 int net_cmsg_ecn_enable(int sock, int family)
@@ -465,7 +516,7 @@ static bool wait_should_retry(int error)
  * \brief I/O operation callbacks.
  */
 struct io {
-	ssize_t (*process)(int sockfd, struct msghdr *msg, double timeout_ms);
+	ssize_t (*process)(int sockfd, struct msghdr *msg, bool *attempted);
 	int (*wait)(int sockfd, double timeout_ms);
 };
 
@@ -525,14 +576,14 @@ static void msg_iov_shift(struct msghdr *msg, size_t done)
  * \param oneshot  If set, doesn't wait until the buffer is fully processed.
  */
 static ssize_t io_exec(const struct io *io, int fd, struct msghdr *msg,
-                       bool oneshot, double *timeout_ptr)
+                       bool oneshot, double *timeout_ptr, bool *attempted)
 {
 	size_t done = 0;
 	size_t total = msg_iov_len(msg);
 
 	for (;;) {
 		/* Perform I/O. */
-		ssize_t ret = io->process(fd, msg, *timeout_ptr);
+		ssize_t ret = io->process(fd, msg, attempted);
 		if (ret == -1 && errno == EINTR) {
 			continue;
 		}
@@ -546,6 +597,11 @@ static ssize_t io_exec(const struct io *io, int fd, struct msghdr *msg,
 
 		/* Wait for data readiness. */
 		if (ret > 0 || (ret == -1 && io_should_wait(errno))) {
+			// A nonblocking datagram can fail with ENOBUFS even while poll
+			// reports writable. With no time left, don't spin on the first send.
+			if (ret < 0 && *timeout_ptr == 0) {
+				return (errno == ENOBUFS || errno == ENOMEM) ? knot_map_errno() : KNOT_ETIMEOUT;
+			}
 			for (;;) {
 				TIMEOUT_CTX_INIT
 
@@ -581,7 +637,7 @@ static ssize_t io_exec(const struct io *io, int fd, struct msghdr *msg,
 	return done;
 }
 
-static ssize_t recv_process(int fd, struct msghdr *msg, double timeout_ms)
+static ssize_t recv_process(int fd, struct msghdr *msg, bool *unused)
 {
 	return recvmsg(fd, msg, MSG_DONTWAIT | MSG_NOSIGNAL);
 }
@@ -598,12 +654,21 @@ static ssize_t recv_data(int sock, struct msghdr *msg, bool oneshot, double *tim
 		.wait = recv_wait
 	};
 
-	return io_exec(&RECV_IO, sock, msg, oneshot, timeout_ptr);
+	return io_exec(&RECV_IO, sock, msg, oneshot, timeout_ptr, NULL);
 }
 
-static ssize_t send_process(int fd, struct msghdr *msg, double timeout_ms)
+ssize_t net_try_sendmsg(int fd, struct msghdr *msg, bool *attempted)
 {
-	return sendmsg(fd, msg, MSG_NOSIGNAL);
+	ssize_t ret = sendmsg(fd, msg, MSG_NOSIGNAL);
+	if (attempted != NULL && !*attempted) {
+		if (ret < 0 && errno == EPIPE) {
+			*attempted = net_is_stream(fd); // A broken stream, not a rejected datagram.
+			errno = EPIPE;
+		} else {
+			*attempted = ret > 0 || (ret < 0 && destination_error(errno));
+		}
+	}
+	return ret;
 }
 
 static int send_wait(int fd, double timeout_ms)
@@ -611,14 +676,14 @@ static int send_wait(int fd, double timeout_ms)
 	return poll_one(fd, POLLOUT, timeout_ms);
 }
 
-static ssize_t send_data(int sock, struct msghdr *msg, double *timeout_ptr)
+static ssize_t send_data(int sock, struct msghdr *msg, double *timeout_ptr, bool *attempted)
 {
 	static const struct io SEND_IO = {
-		.process = send_process,
+		.process = net_try_sendmsg,
 		.wait = send_wait
 	};
 
-	return io_exec(&SEND_IO, sock, msg, false, timeout_ptr);
+	return io_exec(&SEND_IO, sock, msg, false, timeout_ptr, attempted);
 }
 
 /* -- generic stream and datagram I/O -------------------------------------- */
@@ -642,7 +707,7 @@ ssize_t net_base_send(int sock, const uint8_t *buffer, size_t size,
 	};
 
 	double timeout = timeout_ms;
-	int ret = send_data(sock, &msg, &timeout);
+	int ret = send_data(sock, &msg, &timeout, NULL);
 	if (ret < 0) {
 		return ret;
 	} else if (ret != size) {
@@ -674,14 +739,14 @@ ssize_t net_base_recv(int sock, uint8_t *buffer, size_t size,
 	return recv_data(sock, &msg, true, &timeout);
 }
 
-ssize_t net_msg_send(int sock, struct msghdr *msg, int timeout_ms)
+ssize_t net_msg_send(int sock, struct msghdr *msg, int timeout_ms, bool *attempted)
 {
 	if (msg->msg_iovlen != 1) {
 		return KNOT_EINVAL;
 	}
 
 	double timeout = timeout_ms;
-	int ret = send_data(sock, msg, &timeout);
+	int ret = send_data(sock, msg, &timeout, attempted);
 	if (ret < 0) {
 		return ret;
 	} else if (ret != msg->msg_iov->iov_len) {
@@ -720,7 +785,7 @@ ssize_t net_stream_recv(int sock, uint8_t *buffer, size_t size, int timeout_ms)
 
 /* -- DNS specific I/O ----------------------------------------------------- */
 
-ssize_t net_dns_tcp_send(int sock, const uint8_t *buffer, size_t size, int timeout_ms)
+ssize_t net_dns_tcp_send_ex(int sock, const uint8_t *buffer, size_t size, int timeout_ms, bool *attempted)
 {
 	if (sock < 0 || buffer == NULL || size > UINT16_MAX) {
 		return KNOT_EINVAL;
@@ -743,12 +808,17 @@ ssize_t net_dns_tcp_send(int sock, const uint8_t *buffer, size_t size, int timeo
 	};
 
 	double timeout = timeout_ms;
-	ssize_t ret = send_data(sock, &msg, &timeout);
+	ssize_t ret = send_data(sock, &msg, &timeout, attempted);
 	if (ret < 0) {
 		return ret;
 	}
 
 	return size; /* Do not count the size prefix. */
+}
+
+ssize_t net_dns_tcp_send(int sock, const uint8_t *buffer, size_t size, int timeout_ms)
+{
+	return net_dns_tcp_send_ex(sock, buffer, size, timeout_ms, NULL);
 }
 
 ssize_t net_dns_tcp_recv(int sock, uint8_t *buffer, size_t size, int timeout_ms)
