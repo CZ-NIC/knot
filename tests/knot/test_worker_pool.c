@@ -98,8 +98,17 @@ int main(void)
 		worker_pool_assign(pool, &task);
 	}
 
-	worker_pool_wait(pool);
+	ok(worker_pool_wait_local(pool, NULL), "drain local work");
 	ok(executed_reset(&log) == TASKS_BATCH, "executed count after add");
+
+	pthread_mutex_lock(&log.mx);
+	worker_pool_assign(pool, &task);
+	worker_pool_external(pool, true);
+	ok(!worker_pool_wait_local(pool, NULL), "do not wait on external work");
+	worker_pool_external(pool, false);
+	pthread_mutex_unlock(&log.mx);
+	ok(worker_pool_wait_local(pool, NULL) && executed_reset(&log) == 1,
+	   "drain succeeds after external work completes");
 
 	// temporary suspension
 

@@ -23,22 +23,16 @@ void worker_queue_deinit(worker_queue_t *queue)
 	ptrlist_free(&queue->list, &queue->mm_ctx);
 }
 
-void worker_queue_enqueue(worker_queue_t *queue, worker_task_t *task)
+bool worker_queue_enqueue(worker_queue_t *queue, worker_task_t *task)
 {
-	if (!queue || !task) {
-		return;
-	}
-
-	ptrlist_add(&queue->list, task, &queue->mm_ctx);
+	return queue != NULL && task != NULL &&
+	       ptrlist_add(&queue->list, task, &queue->mm_ctx) != NULL;
 }
 
-void worker_queue_remove(worker_queue_t *queue, worker_task_t *task)
+bool worker_queue_remove(worker_queue_t *queue, worker_task_t *task)
 {
-	if (!queue || !task) {
-		return;
-	}
-
-	ptrlist_find_rem(&queue->list, task, &queue->mm_ctx);
+	return queue != NULL && task != NULL &&
+	       ptrlist_find_rem(&queue->list, task, &queue->mm_ctx);
 }
 
 worker_task_t *worker_queue_dequeue(worker_queue_t *queue)

@@ -447,6 +447,9 @@ static int dt_start_id(dthread_t *thread)
 	                         thread_ep,      /* routine: thread_ep */
 	                         thread);        /* passed object: dthread_t */
 	pthread_sigmask(SIG_SETMASK, &mask_old, NULL);
+	if (res != 0) {
+		thread->state = prev_state;
+	}
 
 	// Unlock thread
 	unlock_thread_rw(thread);
