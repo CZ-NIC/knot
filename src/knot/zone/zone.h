@@ -15,6 +15,8 @@
 #include "knot/events/events.h"
 #include "knot/updates/changesets.h"
 #include "knot/zone/contents.h"
+#include "knot/zone/notify-target.h"
+#include "knot/zone/serial.h"
 #include "knot/zone/timers.h"
 #include "libknot/dname.h"
 #include "libknot/dynarray.h"
@@ -44,6 +46,27 @@ typedef enum {
  */
 typedef uint64_t notifailed_rmt_hash;
 knot_dynarray_declare(notifailed_rmt, notifailed_rmt_hash, DYNARRAY_VISIBILITY_NORMAL, 4);
+
+typedef struct {
+	notifailed_rmt_dynarray_t failed; //!< A negative size retries all captured peers after allocation failure.
+	uint64_t targets_hash;  //!< Request settings for the destinations still covered by this delivery.
+	time_t parked_until;    //!< Retry deadline held while all remaining failed names are absent.
+	time_t full_after_load; //!< Full delivery awaiting the same SOA and a recipient check.
+	uint32_t full_serial;   //!< SOA for which the full recipient list was captured.
+	uint32_t reload_serial; //!< SOA of the load waiting for a reply.
+	bool reload_waiting;    //!< Its answering attempt was stale; await the corrected route.
+	bool acknowledged;      //!< A destination acknowledged this serial with these settings.
+	bool delivery_is_retry; //!< Kind of the captured pass, independent of failures observed since dispatch.
+	bool manual;            //!< A queued user request is not superseded by a delayed automatic pass.
+} zone_notify_retry_t;
+
+/*! Allocated under preferred_lock on first capture, not on zone creation/load. */
+typedef struct {
+	zone_notify_retry_t retry;
+	notify_target_dynarray_t targets; //!< Addresses eligible for the current delivery.
+	notify_program_dynarray_t work;   //!< Per-name reports retained across retries.
+	notify_receipt_t receipt;         //!< Compact proof independent of the next capture.
+} zone_notify_delivery_t;
 
 /*!
  * \brief Zone purging parameter flags.
@@ -98,10 +121,18 @@ typedef struct zone
 	/*! \brief Zone events. */
 	zone_timers_t *timers;        //!< Persistent zone timers.
 	zone_timers_t *timers_static; //!< An instance of zone_timers structure which is safe to read from anywhere under rcu_read_lock.
+	bool xfr_changed;             //!< Control set the published XFR state during a private timer transaction.
 	zone_events_t events;         //!< Zone events timers.
 
-	/*! \brief Track unsuccessful NOTIFY targets. */
-	notifailed_rmt_dynarray_t notifailed;
+	zone_notify_delivery_t *delivery;
+	knot_rrset_t *notify_soa;     //!< SOA owned by the queued delivery until its worker takes it.
+	// Non-idle from successful capture to logical completion, under preferred_lock.
+	enum { NOTIFY_IDLE, NOTIFY_PENDING, NOTIFY_RELOADED, NOTIFY_CHANGED } notify_state;
+	kserial_t notify_serial;       //!< SOA for the current delivery and its acknowledgements.
+	kserial_t notify_retry_serial; //!< Latest serial eligible for a retry of that delivery.
+	kserial_t notify_ack;          //!< Replacement last-notified timer; invalid to retract an obsolete ACK.
+	bool notify_ack_pending;       //!< The replacement has not been committed by the zone worker.
+	notify_ledger_t notify_ledger; //!< Credit and timer transitions, even without a capture.
 
 	/*! \brief DDNS queue and lock. */
 	pthread_mutex_t ddns_lock;
@@ -110,7 +141,9 @@ typedef struct zone
 
 	/*! \brief Control update context. */
 	struct zone_update *control_update;
+	knot_atomic_uint16_t control_state; //!< Status only; readers need not wait for signing under cu_lock.
 	pthread_mutex_t cu_lock;
+	bool ctl_reloading; //!< Forced replacement, read under ctl_lock or ctl_notify_lock.
 
 	/*! \brief Ensue one COW transaction on zone's trees at a time. */
 	knot_sem_t cow_lock;
@@ -142,6 +175,48 @@ typedef struct zone
 	list_t query_modules;
 	struct query_plan *query_plan;
 } zone_t;
+
+/*! Read-only retry state before a zone's first capture. No reader allocates it. */
+static inline const zone_notify_retry_t *zone_retry(const zone_t *zone)
+{
+	static const zone_notify_retry_t empty = { 0 };
+	return zone->delivery != NULL ? &zone->delivery->retry : &empty;
+}
+
+/*! Caller holds preferred_lock. A partial failure does not turn an active full pass into a retry. */
+static inline bool zone_notify_retrying(const zone_t *zone)
+{
+	return zone->notify_state == NOTIFY_IDLE ? zone_retry(zone)->failed.size != 0 :
+	                                          zone->delivery->retry.delivery_is_retry;
+}
+
+/*! Full delivery or a retry completing that same SOA, not a retry advanced by a transfer. */
+static inline bool zone_notify_has_full_scope(const zone_t *zone)
+{
+	return zone->notify_state != NOTIFY_IDLE && (!zone->delivery->retry.delivery_is_retry ||
+	       zone->notify_serial.serial == zone->delivery->retry.full_serial);
+}
+
+static inline bool zone_notify_full_applies(zone_notify_deadline_t full, uint32_t serial)
+{
+	return full.at && (full.policy != FULL_FOR_SOA || full.serial == serial);
+}
+
+/*! The scheduled full pass applies to this SOA but the full recipient capture did not. */
+static inline bool zone_notify_needs_full(const zone_t *zone, zone_notify_deadline_t full, uint32_t serial)
+{
+	return zone_notify_full_applies(full, serial) &&
+	       (zone->delivery == NULL || zone->delivery->retry.full_serial != serial);
+}
+
+typedef enum {
+	ZONE_CONTROL_NONE,
+	ZONE_CONTROL_OPEN,
+	ZONE_CONTROL_EXTERNAL,
+} zone_control_state_t;
+
+/*! Publish the transaction slot and its status under cu_lock. */
+void zone_control_set(zone_t *zone, struct zone_update *update, zone_control_state_t state);
 
 typedef enum {
 	ZONE_INCLUDE_REVERSE,
@@ -196,7 +271,7 @@ int selective_zone_purge(conf_t *conf, zone_t *zone, purge_flag_t params);
 /*!
  * \brief Expire zone, NULL and free zone->contents, clear CTL txn, expire timers, replan events.
  */
-void zone_perform_expire(conf_t *conf, zone_t *zone);
+void zone_perform_expire(conf_t *conf, zone_t *zone, bool purge_timers);
 
 /*!
  * \brief Clears possible control update transaction.
@@ -204,6 +279,9 @@ void zone_perform_expire(conf_t *conf, zone_t *zone);
  * \param zone Zone to be cleared.
  */
 void zone_control_clear(zone_t *zone);
+
+/*! Abort an open transaction, including one awaiting external validation. Caller holds cu_lock. */
+bool zone_control_abort(zone_t *zone);
 
 /*!
  * \brief Common database getters.
@@ -234,11 +312,38 @@ bool zone_journal_has_zij(zone_t *zone);
 
 bool zone_journal_same_serial(zone_t *zone, uint32_t serial_to);
 
-/*!
- * \brief Clear failed_notify list before planning new NOTIFY.
- */
-void zone_notifailed_clear(zone_t *zone);
-void zone_schedule_notify(conf_t *conf, zone_t *zone, time_t delay);
+typedef enum {
+	NOTIFY_FULL,             //!< All current recipients.
+	NOTIFY_RETRY,            //!< Failed peers; may include new recipients if no delay is configured.
+	NOTIFY_RETRY_ONLY,       //!< A later full deadline owns any new recipients.
+} zone_notify_pass_t;
+
+/*! Capture the SOA and eligible recipients under the caller's preferred_lock. */
+int zone_notify_prepare_locked(zone_t *zone, zone_notify_pass_t pass);
+bool zone_notify_targets_covered(conf_t *conf, zone_t *zone);
+/*! Does the report's per-request evidence cover the name's current address list? */
+bool zone_notify_report_covers(zone_t *zone, conf_t *conf, conf_val_t *id, notify_outcome_t outcome);
+/*! Does this selective pass (or a full pass restricted by transfer suppression) own the name? */
+bool zone_notify_owes_name(zone_t *zone, uint64_t id, bool unchanged);
+/*! Forget disabled recipients on reload. Caller owns a drained zone or holds preferred_lock on an idle one. */
+void zone_notify_retain_targets(conf_t *conf, zone_t *zone);
+/*! Release idle recipient storage under preferred_lock. */
+void zone_notify_release_targets(zone_t *zone);
+/*! Observe outstanding work and re-arm a parked retry if its recipient returns. No network I/O. */
+void zone_notify_configured(zone_t *zone, conf_t *conf, conf_t *previous);
+void zone_notify_sync(zone_t *zone);
+/*! Flush only published timers according to the live sync policy. Caller holds preferred_lock. */
+int zone_timers_flush_notify(zone_t *zone, bool complete, bool publish);
+
+/*! Reconcile an imported timer record before publishing it, possibly while still unloaded. */
+void zone_timers_imported(zone_t *zone);
+/*! Read the published SOA serial under RCU; invalid if the zone has no contents. */
+kserial_t zone_current_soa(const zone_t *zone);
+
+typedef enum { NOTIFY_ON_CHANGE, NOTIFY_ON_TRANSFER, NOTIFY_ON_RELOAD } zone_notify_reason_t;
+void zone_schedule_notify(conf_t *conf, zone_t *zone, time_t delay, zone_notify_reason_t reason);
+/*! Schedule the delivery for the SOA just checked by the caller under preferred_lock. */
+void zone_schedule_notify_locked(conf_t *conf, zone_t *zone, kserial_t soa, time_t delay, zone_notify_reason_t reason);
 
 void zone_schedule_update(conf_t *conf, zone_t *zone, zone_event_type_t type, time_t delay);
 
@@ -246,6 +351,12 @@ void zone_schedule_update(conf_t *conf, zone_t *zone, zone_event_type_t type, ti
  * \brief Atomically switch the content of the zone.
  */
 zone_contents_t *zone_switch_contents(zone_t *zone, zone_contents_t *new_contents);
+
+/*! Unload for restore or purge. Only a timer reset discards a reply from an unfinished pass. */
+zone_contents_t *zone_reset_contents(zone_t *zone, bool reset_timers);
+
+/*! Publish contents and reconcile deferred NOTIFY work atomically with network replies. */
+zone_contents_t *zone_publish_contents(zone_t *zone, zone_contents_t *contents, bool suppress_notify);
 
 /*! \brief Checks if the zone is slave. */
 bool zone_is_slave(conf_t *conf, const zone_t *zone);
@@ -282,8 +393,17 @@ bool zone_expired(const zone_t *zone);
  */
 void zone_timers_sanitize(conf_t *conf, zone_t *zone);
 
+/*! Change outgoing transfer admission without touching another thread's private timers. */
+int zone_set_xfr_frozen(zone_t *zone, bool frozen);
+bool zone_xfr_is_frozen(const zone_t *zone);
+
+/*! Snapshot published timers and pending replies without consuming them. */
+void zone_timers_snapshot(zone_t *zone, zone_timers_t *timers);
+/*! As above with preferred_lock held by the caller. */
+void zone_timers_snapshot_locked(const zone_t *zone, zone_timers_t *timers);
 int zone_timers_begin(zone_t *zone);
-void zone_timers_commit(conf_t *conf, zone_t *zone);
+/*! Publish the timer transaction. An ACK event consumes its pending reply on success. */
+int zone_timers_commit(zone_t *zone, bool consume_notify_ack);
 
 typedef struct {
 	bool address;     //!< Fallback to next remote address is required.

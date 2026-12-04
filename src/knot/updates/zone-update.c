@@ -734,14 +734,8 @@ static int redis_wr_node(zone_node_t *node, void *ctx)
 	return zone_redis_write_node(ctx, node);
 }
 
-static int commit_redis(conf_t *conf, zone_update_t *update)
+static int commit_redis(conf_t *conf, zone_update_t *update, uint8_t db_instance)
 {
-	uint8_t db_instance = 0;
-	bool db_enabled = conf_zone_rdb_enabled(conf, update->zone->name, false, &db_instance);
-	if (!db_enabled) {
-		return KNOT_EOK;
-	}
-
 	struct redisContext *db_ctx = zone_redis_connect(conf, true);
 	if (db_ctx == NULL) {
 		return KNOT_ECONN;
@@ -1102,15 +1096,31 @@ int zone_update_external(conf_t *conf, zone_update_t *update, conf_val_t *ev_id)
 
 	assert(update->zone->control_update == NULL);
 
-	/* Don't start external validation if shutting down. */
-	if (update->zone->server->state & ServerShutting) {
+	// A forced zone reload waits for this running event and allows its
+	// validation reply. Server-wide drains must not acquire a new waiter.
+	zone_event_freeze_t frozen = zone_events_frozen(update->zone);
+	if ((frozen != ZONE_EVENTS_ACTIVE && frozen != ZONE_EVENTS_FORCE_RELOAD) ||
+	    (update->zone->server->state & ServerShutting)) {
 		pthread_mutex_unlock(&update->zone->cu_lock);
 		return KNOT_EEXTERNAL;
 	}
 
-	update->zone->control_update = update;
-	update->flags |= UPDATE_WFEV;
+	// Register before exposing the wait. Shutdown neither needs to pin the
+	// zone DB nor can it miss a validator entering after the cancellation.
+	server_t *server = update->zone->server;
+	ptrnode_t waiter = { .d = &update->external };
+	pthread_mutex_lock(&server->validation_lock);
+	if (server->validations_closed) {
+		pthread_mutex_unlock(&server->validation_lock);
+		pthread_mutex_unlock(&update->zone->cu_lock);
+		return KNOT_EEXTERNAL;
+	}
 	knot_sem_init(&update->external, 0);
+	add_tail(&server->validations, &waiter.n);
+	pthread_mutex_unlock(&server->validation_lock);
+	worker_pool_external(server->workers, true);
+	update->flags |= UPDATE_WFEV;
+	zone_control_set(update->zone, update, ZONE_CONTROL_EXTERNAL);
 	pthread_mutex_unlock(&update->zone->cu_lock);
 
 	log_zone_notice(update->zone->name, "waiting for external validation");
@@ -1123,11 +1133,15 @@ int zone_update_external(conf_t *conf, zone_update_t *update, conf_val_t *ev_id)
 	knot_sem_timedwait(&update->external, conf_int(&val) * 1000);
 
 	pthread_mutex_lock(&update->zone->cu_lock);
-	update->zone->control_update = NULL;
+	zone_control_set(update->zone, NULL, ZONE_CONTROL_NONE);
 	pthread_mutex_unlock(&update->zone->cu_lock);
 
+	pthread_mutex_lock(&server->validation_lock);
+	rem_node(&waiter.n);
+	pthread_mutex_unlock(&server->validation_lock);
 	knot_sem_post(&update->external);
 	knot_sem_destroy(&update->external);
+	worker_pool_external(server->workers, false);
 
 	return (update->flags & UPDATE_EVOK) ? KNOT_EOK : KNOT_EEXTERNAL;
 }
@@ -1223,11 +1237,17 @@ int zone_update_commit(conf_t *conf, zone_update_t *update)
 		return ret;
 	}
 
-	ret = commit_redis(conf, update);
-	if (ret != KNOT_EOK) {
-		log_zone_error(update->zone->name, "zone database update failed (%s)", knot_strerror(ret));
-		discard_adds_tree(update);
-		return ret;
+	uint8_t db_instance;
+	if (conf_zone_rdb_enabled(conf, update->zone->name, false, &db_instance)) {
+		worker_pool_t *pool = update->zone->server->workers;
+		worker_pool_external(pool, true);
+		ret = commit_redis(conf, update, db_instance);
+		worker_pool_external(pool, false);
+		if (ret != KNOT_EOK) {
+			log_zone_error(update->zone->name, "zone database update failed (%s)", knot_strerror(ret));
+			discard_adds_tree(update);
+			return ret;
+		}
 	}
 
 	ret = commit_journal(conf, update);
@@ -1262,8 +1282,8 @@ int zone_update_commit(conf_t *conf, zone_update_t *update)
 	}
 
 	/* Switch zone contents. */
-	zone_contents_t *old_contents;
-	old_contents = zone_switch_contents(update->zone, update->new_cont);
+	zone_contents_t *old_contents = zone_publish_contents(update->zone, update->new_cont,
+	                                                      update->flags & UPDATE_BLOCK_NOTIFY);
 
 	if (update->flags & (UPDATE_INCREMENTAL | UPDATE_HYBRID)) {
 		changeset_clear(&update->change);

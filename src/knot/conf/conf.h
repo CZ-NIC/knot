@@ -244,6 +244,9 @@ static inline conf_val_t conf_zone_get(
 	return conf_zone_get_txn(conf, &conf->read_txn, key1_name, dname);
 }
 
+/*! Look up an explicit or catalog member zone. Returns KNOT_ENOENT if absent. */
+int conf_zone_lookup(conf_t *conf, const knot_dname_t *name);
+
 /*!
  * Gets the configuration item value of the default template.
  *

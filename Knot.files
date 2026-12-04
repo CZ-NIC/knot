@@ -410,6 +410,10 @@ src/knot/zone/measure.c
 src/knot/zone/measure.h
 src/knot/zone/node.c
 src/knot/zone/node.h
+src/knot/zone/notify-ledger.c
+src/knot/zone/notify-ledger.h
+src/knot/zone/notify-target.c
+src/knot/zone/notify-target.h
 src/knot/zone/redis.c
 src/knot/zone/redis.h
 src/knot/zone/reverse.c

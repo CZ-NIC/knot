@@ -15,6 +15,16 @@
 #include "libknot/db/db.h"
 
 struct zone;
+struct server;
+struct blocking_event;
+
+/*! A blocking NOTIFY follows its zone across replacement under ctl_notify_lock. */
+typedef struct {
+	struct zone_events *owner;
+	const struct timespec *deadline;
+	bool dispatched;
+	int result;
+} zone_notify_waiter_t;
 
 typedef enum zone_event_type {
 	ZONE_EVENT_INVALID = -1,
@@ -34,6 +44,7 @@ typedef enum zone_event_type {
 	ZONE_EVENT_DS_CHECK,
 	ZONE_EVENT_DS_PUSH,
 	ZONE_EVENT_DNSKEY_SYNC,
+	ZONE_EVENT_NOTIFY_ACK,
 	// terminator
 	ZONE_EVENT_COUNT,
 } zone_event_type_t;
@@ -43,14 +54,34 @@ typedef enum __attribute__((packed)) {
 	// common
 	ZONE_EVFLAG_USER             = (1 << 0),
 	ZONE_EVFLAG_FORCE            = (1 << 1),
+	ZONE_EVFLAG_RESERVE_TXN      = (1 << 5), //!< Exclude zone-begin until this event completes.
 	// refresh
 	ZONE_EVFLAG_AXFR             = (1 << 2),
 	ZONE_EVFLAG_FIXFR            = (1 << 3),
+	// backup
+	ZONE_EVFLAG_REQUIRE_SIGN     = (1 << 2), //!< A blocking restore requires the live key reload to succeed.
 	// dnssec
 	ZONE_EVFLAG_RESIGN           = (1 << 2),
 	ZONE_EVFLAG_ZSKROLL          = (1 << 3),
 	ZONE_EVFLAG_KSKROLL          = (1 << 4),
 } zone_evflag_t;
+
+typedef struct {
+	time_t at;
+	uint32_t serial;
+	enum { // Increasing precedence when requests coalesce.
+		FULL_FOR_SOA,         //!< Reload fallback: superseded when the SOA changes.
+		FULL_UNLESS_ROLLBACK, //!< Change during delivery: owed unless that delivery covers the restored SOA.
+		FULL_ALWAYS,          //!< Independent full pass, using the SOA current at dispatch.
+	} policy;
+} zone_notify_deadline_t;
+
+typedef enum {
+	ZONE_EVENTS_ACTIVE,
+	ZONE_EVENTS_FROZEN,
+	ZONE_EVENTS_CATALOG_DRAIN, //!< Paused; a catalog-only reload reuses unaffected zones.
+	ZONE_EVENTS_FORCE_RELOAD,  //!< Per-zone drain; running events can still request validation.
+} zone_event_freeze_t;
 
 typedef struct zone_events {
 	pthread_mutex_t mx;		//!< Mutex protecting the struct.
@@ -58,20 +89,29 @@ typedef struct zone_events {
 
 	zone_event_type_t type;		//!< Type of running event.
 	time_t running;			//!< Some zone event is being run (since this time).
-	pthread_cond_t *run_end;	//!< Notify this one after finishing a job.
+	pthread_cond_t *run_end;	//!< Signaled as workers and control callers leave a draining zone.
 
-	bool frozen;			//!< Terminated, don't schedule new events.
+	zone_event_freeze_t frozen;	//!< Nonzero prevents scheduling new events.
 	bool ufrozen;			//!< Updates to the zone temporarily frozen by user.
 	bool answering;			//!< Server is answering.
+	bool txn_reserved;		//!< Running event took its queued RESERVE_TXN flag.
 
 	event_t *event;			//!< Scheduler event.
 	worker_pool_t *pool;		//!< Server worker pool.
 
 	worker_task_t task;				//!< Event execution context.
+	worker_task_t notify_task;			//!< Outgoing NOTIFY, independent of zone writes.
+	time_t notify_queued;				//!< Time handed to the NOTIFY worker queue.
+	time_t notify_resume;				//!< When to resubmit an already prepared delivery.
+	zone_notify_deadline_t notify_full;		//!< Deadline of an automatic full delivery.
+	time_t notify_retry_at;				//!< Deadline for the failed recipients only.
+	bool notify_deferred;				//!< Automatic deadlines await publication of zone contents.
+	zone_notify_waiter_t *notify_waiter;		//!< Protected by the server's ctl_notify_lock.
+	time_t notify_running;				//!< Start time on a NOTIFY worker.
+	unsigned ctl_waiters;				//!< Blocking control callers still using this zone.
 	time_t time[ZONE_EVENT_COUNT];			//!< Event execution times.
 	zone_evflag_t flags[ZONE_EVENT_COUNT];		//!< Flags.
-	pthread_cond_t *blocking[ZONE_EVENT_COUNT];	//!< For blocking events: dispatching cond.
-	int result[ZONE_EVENT_COUNT];			//!< Event return values (in blocking operations).
+	struct blocking_event *blocking[ZONE_EVENT_COUNT]; //!< Callers waiting for event results.
 } zone_events_t;
 
 /*!
@@ -104,6 +144,9 @@ int zone_events_setup(struct zone *zone, worker_pool_t *workers,
  * \param zone  Zone whose events we want to deinitialize.
  */
 void zone_events_deinit(struct zone *zone);
+
+/*! Replacement blocks a transaction. Opening also checks for blocking events and reservations. */
+bool zone_events_block_txn(struct zone *zone, bool opening);
 
 /*!
  * \brief Enqueue event type for asynchronous execution.
@@ -144,11 +187,26 @@ void _zone_events_schedule_at(struct zone *zone, ...);
 	zone_events_schedule_at(zone, type, time(NULL))
 
 /*!
- * \brief Schedule one zone event with flags.
+ * \brief Schedule one zone event with flags, or return KNOT_EBUSY if the
+ *        zone is draining for replacement and allow_replacement is false.
  */
-void zone_events_schedule_flags(struct zone *zone, zone_event_type_t type, time_t at, zone_evflag_t flags);
-#define zone_events_schedule_now_flags(zone, type, flags) \
-	zone_events_schedule_flags(zone, type, time(NULL), flags)
+int zone_events_schedule_flags(struct zone *zone, zone_event_type_t type, time_t at,
+                               zone_evflag_t flags, bool allow_replacement);
+
+/*! Plan a full NOTIFY without postponing an earlier deadline. */
+void zone_events_schedule_notify(struct zone *zone, zone_notify_deadline_t full);
+/*! Replace the retry deadline (zero cancels) and return its previous value. */
+time_t zone_events_schedule_notify_retry(struct zone *zone, time_t at);
+/*! Make deferred automatic deadlines runnable after publishing zone contents. */
+void zone_events_notify_loaded(struct zone *zone);
+/*! Reconcile the full deadline against a published SOA or a covered delivery. */
+void zone_events_cancel_notify(struct zone *zone, uint32_t serial, bool delivered);
+
+/*! Separate automatic full delivery (at == 0 if none). */
+zone_notify_deadline_t zone_events_full_notify(struct zone *zone);
+
+/*! Get the scheduled time with events->mx held. */
+time_t zone_events_get_time_locked(const zone_events_t *events, zone_event_type_t type);
 
 /*!
  * \brief Schedule new zone event as soon as possible and wait for it's
@@ -157,25 +215,41 @@ void zone_events_schedule_flags(struct zone *zone, zone_event_type_t type, time_
  * \param zone        Zone to schedule new event for.
  * \param type        Zone event type.
  * \param flags       Event flags.
- * \param timeout     Timestamp of when the operation shall time out.
+ * \param timeout     Absolute deadline, or a zero timespec to wait indefinitely.
+ * \param write_locked  With exclusive worker/reload pins, clear this flag and release
+ *                      the control write lock once the event reserves the zone.
  *
  * \return KNOT_E*
  */
-int zone_events_schedule_blocking(struct zone *zone, zone_event_type_t type, zone_evflag_t flags, struct timespec *timeout);
+int zone_events_schedule_blocking(struct zone *zone, zone_event_type_t type, zone_evflag_t flags,
+                                  const struct timespec *timeout, bool *write_locked);
+
+/*! Queue a blocking NOTIFY on a DB slot pinned by the control reload lock. */
+int zone_events_notify_blocking(struct server *server, struct zone **slot, const struct timespec *timeout);
 
 /*!
  * \brief Freeze all zone events and prevent new events from running.
  *
- * \param zone  Zone to freeze events for.
+ * \param zone    Zone to freeze events for.
+ * \param reason  Why dispatch is paused.
  */
-void zone_events_freeze(struct zone *zone);
+void zone_events_freeze(struct zone *zone, zone_event_freeze_t reason);
+
+/*! \brief Internal dispatch freeze (as distinct from user zone-freeze). */
+zone_event_freeze_t zone_events_frozen(struct zone *zone);
 
 /*!
- * \brief Freeze zone events and wait for running event to finish.
+ * \brief Cancel a queued NOTIFY and wait for running events after freezing the zone.
  *
- * \param zone  Zone to freeze events for.
+ * \param zone  Frozen zone.
  */
-void zone_events_freeze_blocking(struct zone *zone);
+void zone_events_wait(struct zone *zone);
+
+/*! \brief Transfer the frozen zone's NOTIFY delivery, blocking caller and deadlines. */
+void zone_events_replan_notify(struct zone *zone, struct zone *old_zone);
+
+/*! \brief Discard a purged catalog member's NOTIFY state after its workers have drained. */
+void zone_events_purge_notify(struct zone *zone);
 
 /*!
  * \brief Set "answering" bit to true.

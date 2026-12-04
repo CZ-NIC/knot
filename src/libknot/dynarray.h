@@ -101,6 +101,7 @@
 			ntype *new_arr = calloc(new_capacity, sizeof(ntype)); \
 			if (new_arr == NULL) { \
 				prefix ## _dynarray_free__(dynarray); \
+				dynarray->_arr = NULL; \
 				dynarray->capacity = dynarray->size = -1; \
 				return NULL; \
 			} \

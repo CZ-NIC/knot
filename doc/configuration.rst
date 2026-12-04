@@ -1434,20 +1434,18 @@ Performance Tuning
 Numbers of Workers
 ------------------
 
-There are three types of workers ready for parallel execution of performance-oriented tasks:
-UDP workers, TCP workers, and Background workers. The first two types handle all network requests
-via the UDP and TCP protocol (respectively) and do the response jobs for common
-queries. Background workers process changes to the zone.
+UDP and TCP workers answer incoming queries. Background workers process zone operations,
+including loads and updates. A separate pool of NOTIFY workers sends notifications to
+secondaries, so waiting for a reply does not occupy a zone worker.
 
-By default, Knot determines a well-fitting number of workers based on the number of CPU cores.
-The user can specify the number of workers for each type with configuration/server section:
-:ref:`server_udp-workers`, :ref:`server_tcp-workers`, :ref:`server_background-workers`.
+By default, Knot sizes these pools based on the number of online CPUs.
+Use :ref:`server_udp-workers` and :ref:`server_tcp-workers` to size the query pools.
+:ref:`server_background-workers` sets the size of **each** of the two background pools:
+for example, ``background-workers: 100`` creates 100 zone workers and 100 NOTIFY workers.
 
-An indication of when to increase the number of workers is when the server is lagging behind
-expected performance, while CPU usage remains low. This is usually due to waiting for network
-or I/O response during the operation. It may be caused by Knot design not fitting the use-case well.
-The user should try increasing the number of workers (of the related type) slightly above 100 and if
-the performance improves, decide a further, exact setting.
+If the server is lagging behind while CPU usage remains low, workers may be waiting for
+network or disk I/O. Use ``knotc status workers`` to check for queued zone or NOTIFY work.
+Increase the relevant setting gradually and measure whether performance improves.
 
 Number of available file descriptors
 ------------------------------------

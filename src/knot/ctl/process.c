@@ -10,7 +10,7 @@
 #include "contrib/openbsd/strlcat.h"
 #include "contrib/string.h"
 
-int ctl_process(knot_ctl_t *ctl, server_t *server, unsigned thread_idx, bool *exclusive)
+int ctl_process(knot_ctl_t *ctl, server_t *server, unsigned thread_idx, bool acceptor, bool *exclusive)
 {
 	if (ctl == NULL || server == NULL) {
 		return KNOT_EINVAL;
@@ -21,6 +21,7 @@ int ctl_process(knot_ctl_t *ctl, server_t *server, unsigned thread_idx, bool *ex
 		.type = KNOT_CTL_TYPE_END,
 		.server = server,
 		.thread_idx = thread_idx,
+		.exclusive = exclusive,
 	};
 
 	// Strip redundant/unprocessed data units in the current block.
@@ -109,16 +110,14 @@ int ctl_process(knot_ctl_t *ctl, server_t *server, unsigned thread_idx, bool *ex
 
 		// Execute the command.
 		if (cmd_exec) {
+			// With exclusive routing the acceptor waits for this thread too.
+			args.on_dispatch_path = acceptor || *exclusive;
 			cmd_ret = ctl_exec(cmd, &args);
 		}
 		switch (cmd_ret) {
 		case KNOT_EOK:
 			strip = false;
-			if (cmd == CTL_CONF_BEGIN) {
-				*exclusive = true;
-			} else if (cmd == CTL_CONF_COMMIT || cmd == CTL_CONF_ABORT) {
-				*exclusive = false;
-			}
+			break;
 		case KNOT_CTL_ESTOP:
 		case KNOT_CTL_EZONE:
 			// KNOT_CTL_EZONE - don't change strip, but don't be reported

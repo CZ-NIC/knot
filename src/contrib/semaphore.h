@@ -43,6 +43,9 @@ void knot_sem_reset(knot_sem_t *sem, int value);
  */
 void knot_sem_wait(knot_sem_t *sem);
 
+/*! Acquire the semaphore only if immediately available. */
+bool knot_sem_trywait(knot_sem_t *sem);
+
 /*!
  * \brief Lock the semaphore (decrement), block until it's non-negative but only for specified timeout.
  *

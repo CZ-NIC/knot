@@ -50,6 +50,51 @@ static int upd_add_rem(const knot_rrset_t *rr, bool add, void *ctx)
 	return add ? zone_update_add(ctx, rr) : zone_update_remove(ctx, rr);
 }
 
+static void schedule_load_notify(zone_t *zone, kserial_t previous, bool keep_retry)
+{
+	pthread_mutex_lock(&zone->preferred_lock);
+	kserial_t soa = zone_current_soa(zone);
+	if (!soa.valid) {
+		pthread_mutex_unlock(&zone->preferred_lock);
+		return;
+	}
+	bool live_change = previous.valid && previous.serial != soa.serial;
+	// A slow load's config may predate both the reply and the retry it would prune.
+	rcu_read_lock();
+	conf_t *current = conf();
+	if (zone->notify_state == NOTIFY_IDLE) {
+		zone_notify_retain_targets(current, zone);
+	}
+	bool notified = zone_notify_serial_notified(zone, soa.serial);
+	bool active = zone->notify_state != NOTIFY_IDLE;
+	bool retrying = zone_notify_retrying(zone);
+	// On rollback (live or after expiry), a late reply can displace the saved acknowledgement.
+	bool conflicting = active && zone->notify_serial.valid && zone->notify_serial.serial != soa.serial;
+	bool pending = conflicting || zone->notify_state == NOTIFY_PENDING || zone->notify_state == NOTIFY_RELOADED;
+	// An outstanding retry covers only the recipients it was prepared for.
+	bool covered = notified && !active && !retrying && !notify_ledger_credited(zone);
+	if (!covered) {
+		const zone_notify_retry_t *retry = zone_retry(zone);
+		bool resume = (keep_retry || retry->reload_waiting) && retrying &&
+		              kserial_equal(zone->notify_retry_serial, soa);
+		bool delivery = !live_change && kserial_equal(zone->notify_serial, soa) &&
+		                (retry->acknowledged || pending || resume);
+		covered = (notified || delivery) && zone_notify_targets_covered(current, zone);
+	}
+	if (!covered) {
+		if (zone_notify_defer_ack(zone, soa.serial)) {
+			zone_events_schedule_now(zone, ZONE_EVENT_NOTIFY_ACK);
+		}
+		// Register the debt before a concurrent retry can finish and commit its ACK.
+		zone_schedule_notify_locked(current, zone, soa, 0, live_change ? NOTIFY_ON_CHANGE : NOTIFY_ON_RELOAD);
+	} else if (pending && (!notified || conflicting)) {
+		zone->delivery->retry.reload_serial = soa.serial;
+		zone->notify_state = NOTIFY_RELOADED;
+	}
+	rcu_read_unlock();
+	pthread_mutex_unlock(&zone->preferred_lock);
+}
+
 int event_load(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 {
 	assert(zone);
@@ -453,9 +498,17 @@ load_end:
 	}
 
 	char old_serial_str[11] = "none", new_serial_str[15] = "";
+	bool keep_retry = false;
+	uint32_t old_serial = 0;
 	if (old_contents_exist) {
-		uint32_t old_serial = zone_contents_serial(zone->contents);
+		old_serial = zone_contents_serial(zone->contents);
 		(void)snprintf(old_serial_str, sizeof(old_serial_str), "%u", old_serial);
+	} else {
+		// The restored timers can clear this acknowledgement at commit. A matching
+		// partial delivery should still keep its remaining recipients and deadline.
+		pthread_mutex_lock(&zone->preferred_lock);
+		keep_retry = zone->notify_ledger.restore == NOTIFY_RESTORE_WAIT && zone_retry(zone)->acknowledged;
+		pthread_mutex_unlock(&zone->preferred_lock);
 	}
 
 	// Heuristics: on slave, only zone transfers are externally validated.
@@ -469,15 +522,16 @@ load_end:
 		goto cleanup;
 	}
 
-	uint32_t new_serial = zone_contents_serial(zone->contents);
+	// A control transaction can publish and reclaim contents after our commit.
+	rcu_read_lock();
+	const zone_contents_t *contents = rcu_dereference(zone->contents);
+	uint32_t new_serial = zone_contents_serial(contents);
 	if (new_serial != middle_serial) {
 		(void)snprintf(new_serial_str, sizeof(new_serial_str), " -> %u", new_serial);
 	}
-
-	if (zf_from == ZONEFILE_LOAD_DIFF && *new_serial_str == '\0') {
-		// Reflect possible serial bump during zone_update_commit().
-		middle_serial = zone_contents_serial(zone->contents);
-	}
+	size_t size = contents->size;
+	bool deleg_aware = contents->nodes->flags & ZONE_TREE_DELEG_AWARE;
+	rcu_read_unlock();
 
 	char expires_in[32] = "";
 	if (zone->timers->next_expire > 0) {
@@ -487,8 +541,7 @@ load_end:
 	}
 
 	log_zone_info(zone->name, "loaded, serial %s -> %u%s, %zu bytes%s%s",
-	              old_serial_str, middle_serial, new_serial_str, zone->contents->size,
-	              (zone->contents->nodes->flags & ZONE_TREE_DELEG_AWARE) ? ", DELEG-aware" : "",
+	              old_serial_str, middle_serial, new_serial_str, size, deleg_aware ? ", DELEG-aware" : "",
 	              expires_in);
 
 	if (zone->cat_members != NULL) {
@@ -502,15 +555,13 @@ load_end:
 
 	replan_from_timers(conf, zone);
 
-	if (!zone_timers_serial_notified(zone->timers, new_serial)) {
-		zone_schedule_notify(conf, zone, 0);
-	}
+	schedule_load_notify(zone, (kserial_t){ old_serial, old_contents_exist }, keep_retry);
 	zone_redis_disconnect(db_ctx, true);
 	zone_unset_flag(zone, ZONE_RDB_RELOAD);
 	zone_skip_free(&skip);
 	zone->started = true;
 
-	if (zone->timers->flags & LAST_XFROUT_FROZEN) {
+	if (zone_xfr_is_frozen(zone)) {
 		log_zone_notice(zone->name, "outgoing XFR is still frozen");
 	}
 

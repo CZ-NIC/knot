@@ -5,6 +5,8 @@
 
 #include "knot/zone/timers.h"
 
+#include <urcu.h>
+
 #include "contrib/wire_ctx.h"
 #include "knot/zone/zonedb.h"
 
@@ -103,7 +105,7 @@ static int deserialize_timers(zone_timers_t *timers_ptr,
 			timers.flags |= LAST_SIGNED_SERIAL_FOUND;
 			set_flag(&timers, LAST_SIGNED_SERIAL_VALID, (value >> 32));
 			break;
-		case TIMER_XFROUT_FROZEN:  set_flag(&timers, LAST_XFROUT_FROZEN, value); break;
+		case TIMER_XFROUT_FROZEN:  timers.xfr_frozen = value; break;
 		default:                   break; // ignore
 		}
 	}
@@ -118,9 +120,20 @@ static int deserialize_timers(zone_timers_t *timers_ptr,
 	return KNOT_EOK;
 }
 
-static void txn_write_timers(knot_lmdb_txn_t *txn, const knot_dname_t *zone,
-                             zone_timers_t *timers, bool not_server_timerdb)
+static bool txn_write_timers(knot_lmdb_txn_t *txn, const knot_dname_t *zone,
+                             const zone_timers_t *timers, bool check_current)
 {
+	if (txn->db->timer_snapshots == TIMER_SNAPSHOTS_CONFIGURED) {
+		// Workers can still finish on zones removed by the published configuration.
+		rcu_read_lock();
+		int ret = conf_zone_lookup(conf(), zone);
+		rcu_read_unlock();
+		if (ret != KNOT_EOK) {
+			txn->ret = (ret == KNOT_ENOENT) ? KNOT_EOK : ret;
+			return false;
+		}
+	}
+
 	const char *format = (timers->last_master.sin6_family == AF_INET ||
 	                      timers->last_master.sin6_family == AF_INET6) ?
 	                     "TTTTTTTTTTTBD" :
@@ -137,15 +150,19 @@ static void txn_write_timers(knot_lmdb_txn_t *txn, const knot_dname_t *zone,
 		TIMER_CATALOG_MEMBER,(uint64_t)timers->catalog_member,
 		TIMER_NEXT_EXPIRE,   (uint64_t)timers->next_expire,
 		TIMER_LAST_SIGNED,   (uint64_t)timers->last_signed_serial | (((uint64_t)(bool)(timers->flags & LAST_SIGNED_SERIAL_VALID)) << 32),
-		TIMER_XFROUT_FROZEN, (uint64_t)(bool)(timers->flags & LAST_XFROUT_FROZEN),
+		TIMER_XFROUT_FROZEN, (uint64_t)timers->xfr_frozen,
 		TIMER_MASTER_PIN_HIT,(uint64_t)timers->master_pin_hit, // those items should be last two
 		TIMER_LAST_MASTER,   &timers->last_master, sizeof(timers->last_master));
-	knot_lmdb_insert(txn, &k, &v);
-	free(v.mv_data);
-
-	if (txn->ret == KNOT_EOK && !not_server_timerdb) {
-		timers->flags &= ~TIMERS_MODIFIED;
+	if (v.mv_size > 0 && v.mv_data == NULL) {
+		txn->ret = KNOT_ENOMEM;
+		return false;
 	}
+	bool same = check_current && knot_lmdb_find(txn, &k, KNOT_LMDB_EXACT) &&
+	            txn->cur_val.mv_size == v.mv_size &&
+	            (v.mv_size == 0 || memcmp(txn->cur_val.mv_data, v.mv_data, v.mv_size) == 0);
+	bool written = !same && knot_lmdb_insert(txn, &k, &v);
+	free(v.mv_data);
+	return written;
 }
 
 
@@ -171,80 +188,129 @@ void zone_timers_close(knot_db_t *db)
 	knot_db_lmdb_api()->deinit(db);
 }
 
+void zone_timers_set_snapshot_mode(knot_lmdb_db_t *db, timer_snapshot_mode_t mode)
+{
+	pthread_mutex_lock(&db->opening_mutex);
+	db->timer_snapshots = mode;
+	pthread_mutex_unlock(&db->opening_mutex);
+}
+
+typedef enum { TIMERS_READ, TIMERS_SNAPSHOT, TIMERS_SWEEP } timers_op_t;
+
+// A reload may close and replace the timer environment without draining zone
+// workers. Pin it from lookup/open until the transaction has actually ended.
+static void begin_timers(knot_lmdb_db_t *db, knot_lmdb_txn_t *txn, timers_op_t op)
+{
+	pthread_mutex_lock(&db->opening_mutex);
+	txn->db = db;
+	if (op == TIMERS_SNAPSHOT && db->timer_snapshots == TIMER_SNAPSHOTS_PAUSED) {
+		// The move will compare all published timers at the new sync point.
+		// Leave dirtiness intact; do not open a write transaction in either DB.
+		return;
+	}
+	txn->ret = op != TIMERS_SNAPSHOT && knot_lmdb_exists(db) == KNOT_ENODB ? KNOT_ENODB : knot_lmdb_open_locked(db);
+	if (txn->ret == KNOT_EOK) {
+		knot_lmdb_begin(db, txn, op != TIMERS_READ);
+	}
+}
+
+static int end_timers(knot_lmdb_txn_t *txn, bool commit)
+{
+	if (commit) {
+		knot_lmdb_commit(txn);
+	} else {
+		knot_lmdb_abort(txn);
+	}
+	pthread_mutex_unlock(&txn->db->opening_mutex);
+	return txn->ret;
+}
+
 int zone_timers_read(knot_lmdb_db_t *db, const knot_dname_t *zone,
                      zone_timers_t *timers)
 {
-	if (knot_lmdb_exists(db) == KNOT_ENODB) {
-		return KNOT_ENODB;
-	}
-	int ret = knot_lmdb_open(db);
-	if (ret != KNOT_EOK) {
-		return ret;
-	}
 	knot_lmdb_txn_t txn = { 0 };
-	knot_lmdb_begin(db, &txn, false);
+	begin_timers(db, &txn, TIMERS_READ);
 	MDB_val k = { knot_dname_size(zone), (void *)zone };
 	if (knot_lmdb_find(&txn, &k, KNOT_LMDB_EXACT | KNOT_LMDB_FORCE)) {
 		deserialize_timers(timers, txn.cur_val.mv_data, txn.cur_val.mv_size);
 	}
-	knot_lmdb_abort(&txn);
-
-	return txn.ret;
+	return end_timers(&txn, false);
 }
 
 int zone_timers_write(knot_lmdb_db_t *db, const knot_dname_t *zone,
-                      zone_timers_t *timers, bool not_server_timerdb)
+                      zone_timers_t *timers, zone_timers_write_mode_t mode)
 {
-	int ret = knot_lmdb_open(db);
-	if (ret != KNOT_EOK || (!not_server_timerdb && !(timers->flags & TIMERS_MODIFIED))) {
-		return ret;
+	if (mode != TIMERS_WRITE_BACKUP && !zone_timers_dirty(timers)) {
+		return knot_lmdb_open(db);
 	}
 	knot_lmdb_txn_t txn = { 0 };
-	knot_lmdb_begin(db, &txn, true);
-	txn_write_timers(&txn, zone, timers, not_server_timerdb);
-	knot_lmdb_commit(&txn);
+	begin_timers(db, &txn, TIMERS_SNAPSHOT);
+	if (!txn.opened) {
+		return end_timers(&txn, false);
+	}
+	bool written = txn_write_timers(&txn, zone, timers, mode == TIMERS_WRITE_IF_CHANGED);
+	end_timers(&txn, written);
+	if (txn.ret == KNOT_EOK && mode != TIMERS_WRITE_BACKUP) {
+		timers->flags &= ~TIMERS_MODIFIED;
+		timers->control_dirty = false;
+	}
 	return txn.ret;
 }
 
-static void txn_zone_write(zone_t *z, knot_lmdb_txn_t *txn)
+static void txn_zone_write(zone_t *z, knot_lmdb_txn_t *txn, bool force)
 {
-	zone_timers_t *t = z->timers_static;
-	if (z->started && (t->flags & TIMERS_MODIFIED)) {
-		txn_write_timers(txn, z->name, t, false);
+	if (pthread_mutex_trylock(&z->preferred_lock) != 0) {
+		// An immediate writer can hold the zone lock while waiting for LMDB.
+		// Finish this batch before waiting for the zone, then start the next.
+		knot_lmdb_commit(txn);
+		if (txn->ret != KNOT_EOK) {
+			return;
+		}
+		pthread_mutex_unlock(&txn->db->opening_mutex);
+		pthread_mutex_lock(&z->preferred_lock);
+		begin_timers(txn->db, txn, TIMERS_SNAPSHOT);
 	}
+	zone_timers_t *published = z->timers_static;
+	// Startup can publish sanitized timers before the first load completes.
+	bool dirty = zone_timers_dirty(published) || z->notify_ack_pending;
+	if (txn->opened && (force || dirty)) {
+		zone_timers_t snapshot;
+		zone_timers_snapshot_locked(z, &snapshot);
+		txn_write_timers(txn, z->name, &snapshot, true);
+		if (txn->ret == KNOT_EOK) {
+			published->flags &= ~TIMERS_MODIFIED;
+			published->control_dirty = false;
+		}
+	}
+	pthread_mutex_unlock(&z->preferred_lock);
 }
 
-int zone_timers_write_all(knot_lmdb_db_t *db, knot_zonedb_t *zonedb)
+int zone_timers_write_all(knot_lmdb_db_t *db, knot_zonedb_t *zonedb, bool force)
 {
-	int ret = knot_lmdb_open(db);
-	if (ret != KNOT_EOK) {
-		return ret;
+	knot_zonedb_iter_t *it = knot_zonedb_iter_begin(zonedb);
+	if (it == NULL) {
+		return KNOT_ENOMEM;
 	}
 	knot_lmdb_txn_t txn = { 0 };
-	knot_lmdb_begin(db, &txn, true);
-	knot_zonedb_foreach(zonedb, txn_zone_write, &txn);
-	knot_lmdb_commit(&txn);
-	return txn.ret;
+	begin_timers(db, &txn, TIMERS_SNAPSHOT);
+	for (; txn.opened && txn.ret == KNOT_EOK && !knot_zonedb_iter_finished(it); knot_zonedb_iter_next(it)) {
+		txn_zone_write(knot_zonedb_iter_val(it), &txn, force);
+	}
+	knot_zonedb_iter_free(it);
+	return end_timers(&txn, txn.opened);
 }
 
 int zone_timers_sweep(knot_lmdb_db_t *db, sweep_cb keep_zone, void *cb_data)
 {
-	if (knot_lmdb_exists(db) == KNOT_ENODB) {
-		return KNOT_EOK;
-	}
-	int ret = knot_lmdb_open(db);
-	if (ret != KNOT_EOK) {
-		return ret;
-	}
 	knot_lmdb_txn_t txn = { 0 };
-	knot_lmdb_begin(db, &txn, true);
+	begin_timers(db, &txn, TIMERS_SWEEP);
 	knot_lmdb_forwhole(&txn) {
 		if (!keep_zone((const knot_dname_t *)txn.cur_key.mv_data, cb_data)) {
 			knot_lmdb_del_cur(&txn);
 		}
 	}
-	knot_lmdb_commit(&txn);
-	return txn.ret;
+	int ret = end_timers(&txn, true);
+	return ret == KNOT_ENODB ? KNOT_EOK : ret;
 }
 
 bool zone_timers_serial_notified(const zone_timers_t *timers, uint32_t serial)

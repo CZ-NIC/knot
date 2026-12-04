@@ -182,7 +182,7 @@ static int ixfr_answer_init(knotd_qdata_t *qdata, uint32_t *serial_from)
 		}
 	}
 
-	if (qdata->extra->zone->timers_static->flags & LAST_XFROUT_FROZEN) {
+	if (zone_xfr_is_frozen(qdata->extra->zone)) {
 		qdata->rcode = KNOT_RCODE_REFUSED;
 		qdata->rcode_ede = KNOT_EDNS_EDE_NOT_READY;
 		return KNOT_ETRYAGAIN;

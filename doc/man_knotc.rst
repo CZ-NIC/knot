@@ -41,6 +41,12 @@ Options
   Use a control timeout in seconds. Set to 0 for infinity (default is 60).
   The control socket operations are also subject to the :ref:`timeout<control_timeout>`
   parameter set on the server side in server's Control configuration section.
+  If waiting for a control lock or zone event would prevent the socket from
+  accepting another command (such as external validation approval), the server
+  returns busy instead. A configuration commit that reloads zones can wait for
+  local work such as signing, but not for a NOTIFY delivery or validation reply
+  on the socket's dispatch path. A busy response during admission leaves the
+  configuration transaction open. Release the conflicting operation and retry.
 
 **-b**, **--blocking**
   Zone event trigger commands wait until the event is finished. Control timeout
@@ -150,13 +156,20 @@ Actions
 **zone-notify** [*zone*...]
   Trigger a NOTIFY message to all configured remotes. This can help in cases
   when previous NOTIFY had been lost or the secondary servers have been
-  offline. (#)
+  offline. A blocking request returns busy if waiting would prevent the control
+  socket from accepting a validation reply, even after startup. During synchronous
+  startup an admitted blocking request waits until the server starts answering.
+  All zones in a blocking command share one timeout. After it expires, the server
+  still queues delivery for remaining zones whose NOTIFY slot is free. (#)
 
 .. _knotc_zone-flush:
 
 **zone-flush** [*zone*...] [**+outdir** *directory*]
   Trigger a zone journal flush to the configured zone file. If zonefile
   synchronization is disabled, the force option must be used.
+  During a reload, a non-blocking flush returns busy if the zone is being
+  replaced or removed and is absent from the incoming configuration's explicit
+  zone list. A catalog-only reload accepts a flush for a member it retains.
   If an output directory is specified, the current zone is immediately
   dumped (in the blocking mode) to a zone file in the specified directory. See
   :ref:`Notes<notes>` below about the directory permissions. (#)
@@ -190,6 +203,10 @@ Actions
 **zone-restore** [*zone*...] **+backupdir** *directory* [*filter*...]
   Trigger a zone data and metadata restore from a specified backup directory.
   Optional filters are equivalent to the same filters of **zone-backup**.
+  When **+keysonly** is combined with **+zonefile**, the keys are copied first.
+  If signing the currently served zone with those keys fails, a blocking restore
+  reports the error and stops before replacing the file. A non-blocking restore
+  logs the signing error and continues with the file restore.
   Restore from backups created by Knot DNS releases prior to 3.1 is possible
   with the force option. See :ref:`Notes<notes>` below about the directory
   permissions. (#)
@@ -204,7 +221,9 @@ Actions
 
 **zone-validate** [*zone*...]
   Trigger a DNSSEC validation of the zone. If the validation fails and the
-  zone is secondary, the zone expires immediately! (#)
+  zone is secondary, the zone expires immediately! A nonblocking request can
+  return busy during a reload. If a validation was already queued, it follows
+  the zone to its replacement. (#)
 
 .. _knotc_zone-keys-load:
 
@@ -266,12 +285,20 @@ Actions
 **zone-begin** *zone*... [**+benevolent**]
   Begin a zone transaction. If **+benevolent** is used, the transaction will
   be committed even if it contains removals of non-existent records or additions
-  of existing records.
+  of existing records. A pending restore or a blocking backup or purge prevents
+  opening a transaction on its target zone until the event finishes, even if
+  the control command times out first. Transactions on other zones can continue.
+  A catalog-only reload permits transactions on zones it retains in place.
+  If a reload is replacing the zone, retry **zone-begin** after it finishes.
 
 .. _knotc_zone-commit:
 
 **zone-commit** *zone*...
-  Commit the zone transaction. All changes are applied to the zone.
+  Commit the zone transaction. A catalog-only reload permits commits on zones
+  it retains in place. If a reload is replacing the zone, an ordinary commit
+  returns busy without applying the staged edits. Abort the transaction
+  or reapply the edits in a new transaction after replacement. Approval of a
+  pending external validation is still accepted.
 
 .. _knotc_zone-abort:
 
@@ -370,7 +397,9 @@ Actions
 
 **conf-begin**
   Begin a writing configuration database transaction. Only one transaction
-  can be opened at a time.
+  can be opened at a time. If the control socket would be unable to accept
+  other commands while waiting for the required locks, **conf-begin** returns
+  busy instead. Retry after the conflicting operation finishes.
 
 .. _knotc_conf-commit:
 
@@ -428,7 +457,13 @@ Responses returned by `knotc` commands depend on the mode:
 - In the non-blocking (default) mode, `knotc` doesn't report processing errors.
   The `OK` response to triggering commands means that the command has been successfully
   sent to the server. To verify if the operation succeeded, it's necessary to
-  check the server log.
+  check the server log. Non-blocking **zone-reload**, **zone-sign**, **zone-keys-load**,
+  and **zone-key-rollover** return busy if a reload is replacing or removing the
+  target zone. A catalog-only reload queues these requests for zones it retains
+  and runs them when scheduling resumes. **zone-refresh**, **zone-retransfer**,
+  **zone-notify**, **zone-freeze**, and **zone-thaw** can follow the replacement of an explicitly configured zone;
+  like **zone-flush**, they return busy when the zone is being removed or replaced
+  and its membership is not confirmed by the incoming configuration.
 
 Actions **zone-flush**, **zone-backup**, and **zone-restore** are carried out by
 the `knotd` process. The directory specified must be accessible to the user account

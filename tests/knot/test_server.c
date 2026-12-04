@@ -16,7 +16,7 @@ static void interrupt_handle(int s)
 /*! API: run tests. */
 int main(int argc, char *argv[])
 {
-	plan(2);
+	plan(4);
 
 	server_t server;
 	int ret = 0;
@@ -46,10 +46,24 @@ int main(int argc, char *argv[])
 	        return 1;
 	}
 
+	// Model pending zone and NOTIFY work that won't run before shutdown.
+	worker_task_t pending = { 0 };
+	worker_pool_t *pools[] = { server.workers, server.notify_workers };
+	for (size_t i = 0; i < 2; i++) {
+		worker_pool_suspend(pools[i]);
+		if (!worker_pool_assign(pools[i], &pending)) {
+			bail("enqueue pending work");
+		}
+	}
 	server_stop(&server);
 
 	/* Wait for server to finish. */
 	server_wait(&server);
+	for (size_t i = 0; i < 2; i++) {
+		int running, queued;
+		worker_pool_status(pools[i], false, &running, &queued);
+		ok(running == 0 && queued == 0, "pool %zu empty before zones are freed", i);
+	}
 
 	/* Destroy the server structure. */
 	server_deinit(&server);

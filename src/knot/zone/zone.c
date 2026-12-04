@@ -181,6 +181,7 @@ zone_t* zone_new(const knot_dname_t *name)
 	init_list(&zone->ddns_queue);
 
 	pthread_mutex_init(&zone->cu_lock, NULL);
+	ATOMIC_INIT(zone->control_state, ZONE_CONTROL_NONE);
 	knot_sem_init(&zone->cow_lock, 1);
 
 	// Preferred master lock
@@ -200,6 +201,13 @@ zone_t* zone_new(const knot_dname_t *name)
 	return zone;
 }
 
+void zone_control_set(zone_t *zone, zone_update_t *update, zone_control_state_t state)
+{
+	assert((update == NULL) == (state == ZONE_CONTROL_NONE));
+	zone->control_update = update;
+	ATOMIC_SET(zone->control_state, state);
+}
+
 void zone_control_clear(zone_t *zone)
 {
 	if (zone == NULL) {
@@ -208,7 +216,20 @@ void zone_control_clear(zone_t *zone)
 
 	zone_update_clear(zone->control_update);
 	free(zone->control_update);
-	zone->control_update = NULL;
+	zone_control_set(zone, NULL, ZONE_CONTROL_NONE);
+}
+
+bool zone_control_abort(zone_t *zone)
+{
+	if (zone->control_update == NULL) {
+		return false;
+	}
+	if (zone->control_update->flags & UPDATE_WFEV) {
+		knot_sem_post(&zone->control_update->external);
+	} else {
+		zone_control_clear(zone);
+	}
+	return true;
 }
 
 void zone_free(zone_t **zone_ptr)
@@ -250,6 +271,8 @@ void zone_free(zone_t **zone_ptr)
 	/* Free preferred master. */
 	pthread_mutex_destroy(&zone->preferred_lock);
 	free(zone->preferred_master);
+	zone_notify_clear(zone);
+	knot_rrset_free(zone->notify_soa, NULL);
 
 	conf_deactivate_modules(&zone->query_modules, &zone->query_plan);
 
@@ -257,6 +280,7 @@ void zone_free(zone_t **zone_ptr)
 	ptrlist_free(&zone->internal_notify, NULL);
 
 	ATOMIC_DEINIT(zone->backup_ctx);
+	ATOMIC_DEINIT(zone->control_state);
 
 	free(zone->timers);
 	free(zone);
@@ -316,7 +340,7 @@ int selective_zone_purge(conf_t *conf, zone_t *zone, purge_flag_t params)
 
 		if (member) {
 			ret = zone_timers_write(&zone->server->timerdb, zone->name,
-			                        zone->timers, false);
+			                        zone->timers, TIMERS_WRITE_DIRTY);
 		} else {
 			ret = zone_timers_sweep(&zone->server->timerdb,
 			                        dname_cmp_sweep_wrap, zone->name);
@@ -384,9 +408,10 @@ int selective_zone_purge(conf_t *conf, zone_t *zone, purge_flag_t params)
 	return KNOT_EOK;
 }
 
-void zone_perform_expire(conf_t *conf, zone_t *zone)
+void zone_perform_expire(conf_t *conf, zone_t *zone, bool purge_timers)
 {
-	zone_contents_t *expired = zone_switch_contents(zone, NULL);
+	// Expiry keeps the captured SOA and its replies for a matching reload.
+	zone_contents_t *expired = zone_reset_contents(zone, purge_timers);
 	log_zone_info(zone->name, "zone expired");
 
 	synchronize_rcu();
@@ -522,19 +547,59 @@ bool zone_journal_same_serial(zone_t *zone, uint32_t serial_to)
 	return ret == KNOT_EOK && exists && journal_serial == serial_to;
 }
 
-void zone_notifailed_clear(zone_t *zone)
+kserial_t zone_current_soa(const zone_t *zone)
 {
-	pthread_mutex_lock(&zone->preferred_lock);
-	notifailed_rmt_dynarray_free(&zone->notifailed);
-	pthread_mutex_unlock(&zone->preferred_lock);
+	rcu_read_lock();
+	const zone_contents_t *contents = rcu_dereference(zone->contents);
+	kserial_t soa = { 0 };
+	if (!zone_contents_is_empty(contents)) {
+		soa = (kserial_t){ zone_contents_serial(contents), true };
+	}
+	rcu_read_unlock();
+	return soa;
 }
 
-void zone_schedule_notify(conf_t *conf, zone_t *zone, time_t delay)
+void zone_schedule_notify_locked(conf_t *conf, zone_t *zone, kserial_t soa, time_t delay, zone_notify_reason_t reason)
 {
 	conf_val_t val = conf_zone_get(conf, C_NOTIFY_DELAY, zone->name);
 	int64_t conf_delay = conf_int(&val);
-	zone_notifailed_clear(zone);
-	zone_events_schedule_at(zone, ZONE_EVENT_NOTIFY, time(NULL) + conf_delay + delay);
+	bool current_retry = kserial_equal(zone->notify_retry_serial, soa);
+	zone_notify_deadline_t full = { time(NULL) + conf_delay + delay, soa.serial, FULL_ALWAYS };
+	if (reason == NOTIFY_ON_RELOAD && (zone->notify_state != NOTIFY_IDLE ||
+	    zone_retry(zone)->failed.size != 0 || zone_events_full_notify(zone).at != 0)) {
+		full.policy = FULL_FOR_SOA;
+	} else if (reason == NOTIFY_ON_CHANGE && zone_notify_has_full_scope(zone) && zone->notify_serial.valid) {
+		// A suppressed transfer cannot cancel this change. But if the captured
+		// full pass ends up covering the live SOA again, don't repeat it.
+		full.policy = FULL_UNLESS_ROLLBACK;
+		full.serial = zone->notify_serial.serial;
+	}
+	if (zone->notify_state == NOTIFY_IDLE && !zone->notify_serial.valid &&
+	    !(reason == NOTIFY_ON_TRANSFER && current_retry)) {
+		// A full delivery after a timer purge supersedes the unqueued retry.
+		if (zone->delivery != NULL) {
+			notifailed_rmt_dynarray_free(&zone->delivery->retry.failed);
+		}
+		zone_events_schedule_notify_retry(zone, 0);
+	}
+	if (!current_retry) {
+		zone->notify_retry_serial.valid = false;
+		if (zone->notify_state == NOTIFY_IDLE) {
+			zone->notify_serial.valid = false;
+		}
+	}
+	if (zone->notify_state != NOTIFY_IDLE) {
+		// The delivery can still acknowledge its captured SOA after a live update.
+		zone->notify_state = NOTIFY_CHANGED;
+	}
+	zone_events_schedule_notify(zone, full);
+}
+
+void zone_schedule_notify(conf_t *conf, zone_t *zone, time_t delay, zone_notify_reason_t reason)
+{
+	pthread_mutex_lock(&zone->preferred_lock);
+	zone_schedule_notify_locked(conf, zone, zone_current_soa(zone), delay, reason);
+	pthread_mutex_unlock(&zone->preferred_lock);
 }
 
 void zone_schedule_update(conf_t *conf, zone_t *zone, zone_event_type_t type, time_t delay)
@@ -557,6 +622,32 @@ zone_contents_t *zone_switch_contents(zone_t *zone, zone_contents_t *new_content
 	zone_contents_t **current_contents = &zone->contents;
 	old_contents = rcu_xchg_pointer(current_contents, new_contents);
 
+	return old_contents;
+}
+
+zone_contents_t *zone_reset_contents(zone_t *zone, bool reset_timers)
+{
+	if (!reset_timers) {
+		// Restoring only zone data is like expiry: the next SOA reconciles the live delivery.
+		return zone_switch_contents(zone, NULL);
+	}
+	pthread_mutex_lock(&zone->preferred_lock);
+	zone_contents_t *old_contents = zone_switch_contents(zone, NULL);
+	// A restore can bring back the SOA of a captured delivery or of an idle retry.
+	if (zone->notify_state == NOTIFY_IDLE && zone_retry(zone)->failed.size == 0) {
+		zone->notify_serial.valid = false;
+		// An older wire attempt can finish before the restore. No selective
+		// retry remains, but its eligible SOA can still own a full follow-up.
+		uint32_t eligible = zone->notify_retry_serial.serial;
+		if (!zone_notify_full_applies(zone_events_full_notify(zone), eligible) &&
+		    !(zone_retry(zone)->full_after_load && zone_retry(zone)->full_serial == eligible)) {
+			zone->notify_retry_serial.valid = false;
+		}
+	} else if (zone->notify_state != NOTIFY_IDLE && zone->delivery->retry.delivery_is_retry) {
+		zone->notify_state = NOTIFY_CHANGED;
+	}
+	notify_ledger_reset(zone);
+	pthread_mutex_unlock(&zone->preferred_lock);
 	return old_contents;
 }
 
@@ -725,13 +816,15 @@ void zone_timers_sanitize(conf_t *conf, zone_t *zone)
 
 int zone_timers_begin(zone_t *zone)
 {
-	assert(zone->timers == zone->timers_static);
-	zone->timers = malloc(sizeof(*zone->timers));
-	if (zone->timers == NULL) {
-		zone->timers = zone->timers_static;
+	zone_timers_t *copy = malloc(sizeof(*copy));
+	if (copy == NULL) {
 		return KNOT_ENOMEM;
 	}
-	memcpy(zone->timers, zone->timers_static, sizeof(*zone->timers));
+	pthread_mutex_lock(&zone->preferred_lock);
+	assert(zone->timers == zone->timers_static && !zone->xfr_changed);
+	*copy = *zone->timers_static;
+	zone->timers = copy;
+	pthread_mutex_unlock(&zone->preferred_lock);
 	return KNOT_EOK;
 }
 
@@ -747,13 +840,112 @@ static void timers_cleanup(struct rcu_head *head)
 	free(cleanup);
 }
 
-void zone_timers_commit(conf_t *conf, zone_t *zone)
+// Delivery and zone events can both outlive the timer-db-sync setting they started with.
+static bool sync_timers_immediately(void)
+{
+	rcu_read_lock();
+	bool immediate = conf()->cache.db_timer_db_sync == TIMER_DB_SYNC_IMMEDIATE;
+	rcu_read_unlock();
+	return immediate;
+}
+
+void zone_timers_snapshot_locked(const zone_t *zone, zone_timers_t *timers)
+{
+	*timers = *zone->timers_static;
+	notify_ledger_apply(zone, timers);
+}
+
+void zone_timers_snapshot(zone_t *zone, zone_timers_t *timers)
+{
+	pthread_mutex_lock(&zone->preferred_lock);
+	zone_timers_snapshot_locked(zone, timers);
+	pthread_mutex_unlock(&zone->preferred_lock);
+}
+
+// Caller holds preferred_lock. Neither a control request nor a reply can publish
+// signing metadata (or any other timer) from an unfinished zone transaction.
+static int write_published_timers(zone_t *zone, zone_timers_write_mode_t mode)
+{
+	zone_timers_t timers;
+	zone_timers_snapshot_locked(zone, &timers);
+	return zone_timers_write(&zone->server->timerdb, zone->name, &timers, mode);
+}
+
+bool zone_xfr_is_frozen(const zone_t *zone)
+{
+	rcu_read_lock();
+	const zone_timers_t *published = rcu_dereference(zone->timers_static);
+	bool frozen = CMM_LOAD_SHARED(published->xfr_frozen);
+	rcu_read_unlock();
+	return frozen;
+}
+
+int zone_set_xfr_frozen(zone_t *zone, bool frozen)
+{
+	pthread_mutex_lock(&zone->preferred_lock);
+	zone_timers_t *published = zone->timers_static;
+	CMM_STORE_SHARED(published->xfr_frozen, frozen);
+	published->control_dirty = true;
+	zone->xfr_changed = (zone->timers != published);
+	int ret = KNOT_EOK;
+	if (sync_timers_immediately()) {
+		ret = write_published_timers(zone, TIMERS_WRITE_IF_CHANGED);
+		if (ret == KNOT_EOK) {
+			published->control_dirty = false;
+		}
+	}
+	pthread_mutex_unlock(&zone->preferred_lock);
+	log_zone_info(zone->name, "outgoing XFR %s", frozen ? "frozen" : "unfrozen");
+	return ret;
+}
+
+int zone_timers_flush_notify(zone_t *zone, bool complete, bool publish)
+{
+	if ((!zone->notify_ack_pending && (complete || !zone_timers_dirty(zone->timers_static))) ||
+	    !sync_timers_immediately()) {
+		return KNOT_EOK;
+	}
+	// After a mode switch, even an older published record may still need to replace stale disk state.
+	return write_published_timers(zone, publish ? TIMERS_WRITE_DIRTY : TIMERS_WRITE_IF_CHANGED);
+}
+
+int zone_timers_commit(zone_t *zone, bool consume_notify_ack)
 {
 	if (zone->timers_static == zone->timers) {
-		return;
+		return KNOT_EOK;
 	}
 
+	// Serialize immediate writes with the NOTIFY worker's write of the published timers.
+	pthread_mutex_lock(&zone->preferred_lock);
+	bool published_change = zone->xfr_changed || zone->notify_ack_pending;
+	if (zone->xfr_changed) {
+		// Freeze/thaw completed after begin. The private copy (even an
+		// imported one) must not roll that control operation back.
+		zone->timers->xfr_frozen = zone->timers_static->xfr_frozen;
+		zone->timers->control_dirty = true;
+		zone->xfr_changed = false;
+	}
+	bool immediate = sync_timers_immediately();
+	if (consume_notify_ack || immediate) {
+		notify_ledger_apply(zone, zone->timers);
+	}
+	int ret = KNOT_EOK;
+	if (immediate) {
+		// A reply or freeze may already be on disk. Compare the whole
+		// record: this event can have other changes.
+		zone_timers_write_mode_t mode = published_change ? TIMERS_WRITE_IF_CHANGED : TIMERS_WRITE_DIRTY;
+		ret = zone_timers_write(&zone->server->timerdb, zone->name, zone->timers, mode);
+		if (ret != KNOT_EOK) {
+			log_zone_error(zone->name, "failed to update persistent timer DB (%s)",
+			               knot_strerror(ret));
+		}
+	}
 	zone_timers_t *old_static = rcu_xchg_pointer(&zone->timers_static, zone->timers);
+	if (consume_notify_ack && ret == KNOT_EOK) {
+		zone->notify_ack_pending = false;
+	}
+	zone_notify_release_targets(zone);
+	pthread_mutex_unlock(&zone->preferred_lock);
 
 	zone_timers_cleanup_t *cleanup = calloc(1, sizeof(*cleanup));
 	if (cleanup != NULL) {
@@ -761,13 +953,7 @@ void zone_timers_commit(conf_t *conf, zone_t *zone)
 		call_rcu((struct rcu_head *)cleanup, timers_cleanup);
 	}
 
-	if (conf->cache.db_timer_db_sync == TIMER_DB_SYNC_IMMEDIATE) {
-		int ret = zone_timers_write(&zone->server->timerdb, zone->name, zone->timers, false);
-		if (ret != KNOT_EOK) {
-			log_zone_error(zone->name, "failed to update persistent timer DB (%s)",
-			               knot_strerror(ret));
-		}
-	}
+	return ret;
 }
 
 static int try_remote(conf_t *conf, zone_t *zone, zone_master_cb callback,
@@ -1036,7 +1222,7 @@ int zone_set_lastsigned_serial(conf_t *conf, zone_t *zone, uint32_t serial)
 	zone->timers->last_signed_serial = serial;
 	zone->timers->flags |= LAST_SIGNED_SERIAL_FOUND | LAST_SIGNED_SERIAL_VALID | TIMERS_MODIFIED;
 	if (extra_txn) {
-		zone_timers_commit(conf, zone);
+		zone_timers_commit(zone, false);
 	}
 	return KNOT_EOK;
 }

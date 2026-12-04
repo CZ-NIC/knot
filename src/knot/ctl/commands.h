@@ -131,8 +131,15 @@ typedef struct {
 	knot_ctl_t *ctl;
 	knot_ctl_type_t type;
 	knot_ctl_data_t data;
+	ctl_cmd_t cmd;
 	server_t *server;
 	bool suppress;	// Suppress error reporting in the "all zones" ctl commands.
+	bool *exclusive; // Route this socket to the thread owning its configuration transaction.
+	bool exclusive_event; // Worker and reload exclusion outlive a blocking event wait.
+	bool ctl_locked; // This command currently holds the global control lock.
+	zone_backup_ctx_t *backup_ctx; // Command's reference across blocking backup/restore events.
+	bool zone_wait;	// A blocking command can wait with only its target zone pinned.
+	bool on_dispatch_path; // The socket can't dispatch another command until this one returns.
 	unsigned thread_idx;
 	struct timespec timeout;
 } ctl_args_t;

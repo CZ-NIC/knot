@@ -80,8 +80,10 @@ int zone_backup_init(bool restore_mode, knot_backup_params_t filters, bool force
 	ctx->backup_global = false;
 	ctx->readers = 1;
 	ctx->failed = false;
+	ctx->zone_skipped = false;
 	ctx->init_time = time(NULL);
 	ctx->zone_count = 0;
+	ctx->quic_result = KNOT_EOK;
 	ctx->backup_dir = (char *)(ctx + 1);
 	memcpy(ctx->backup_dir, backup_dir, backup_dir_len);
 
@@ -495,10 +497,15 @@ int zone_backup(conf_t *conf, zone_t *zone)
 		}
 		if (ctx->restore_mode) {
 			ret = zone_timers_read(&ctx->bck_timer_db, zone->name, zone->timers);
+			if (ret == KNOT_EOK) {
+				zone_timers_imported(zone);
+			}
 			zone_timers_sanitize(conf, zone);
 			zone->zonefile.bootstrap_cnt = 0;
 		} else {
-			ret = zone_timers_write(&ctx->bck_timer_db, zone->name, zone->timers, true);
+			zone_timers_t timers;
+			zone_timers_snapshot(zone, &timers);
+			ret = zone_timers_write(&ctx->bck_timer_db, zone->name, &timers, TIMERS_WRITE_BACKUP);
 		}
 		if (ret != KNOT_EOK) {
 			LOG_MARK_FAIL("timers");

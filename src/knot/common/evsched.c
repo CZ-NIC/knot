@@ -28,7 +28,7 @@ static int compare_event_heap_nodes(void *e1, void *e2)
 /*!
  * \brief Get time T (now) + dt milliseconds.
  */
-static struct timeval timeval_in(uint32_t dt)
+static struct timeval timeval_in(uint64_t dt)
 {
 	struct timeval tv = { 0 };
 	gettimeofday(&tv, NULL);
@@ -73,8 +73,14 @@ static int evsched_run(dthread_t *thread)
 		assert(ev != NULL);
 
 		if (timercmp_ge(&dt, &ev->tv)) {
-			heap_delmin(&sched->heap);
-			ev->cb(ev);
+			time_t next = ev->cb(ev);
+			if (next == 0) {
+				heap_delmin(&sched->heap);
+			} else {
+				// Rearm in the existing slot without allocating or relocking the heap.
+				ev->tv = (struct timeval){ .tv_sec = next };
+				heap_replace(&sched->heap, 1, &ev->hpos);
+			}
 		} else {
 			/* Wait for next event or interrupt. Unlock calendar. */
 			struct timespec ts;
@@ -165,7 +171,7 @@ void evsched_event_free(event_t *ev)
 	free(ev);
 }
 
-int evsched_schedule(event_t *ev, uint32_t dt)
+int evsched_schedule(event_t *ev, uint64_t dt)
 {
 	if (ev == NULL || ev->sched == NULL) {
 		return KNOT_EINVAL;

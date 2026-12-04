@@ -69,6 +69,22 @@ void knot_sem_wait(knot_sem_t *sem)
 	}
 }
 
+bool knot_sem_trywait(knot_sem_t *sem)
+{
+#if !defined(__APPLE__)
+	if (sem->status == SEM_STATUS_POSIX) {
+		return sem_trywait(&sem->semaphore) == 0;
+	}
+#endif
+	pthread_mutex_lock(&sem->status_lock->mutex);
+	bool acquired = sem->status > 0;
+	if (acquired) {
+		sem->status--;
+	}
+	pthread_mutex_unlock(&sem->status_lock->mutex);
+	return acquired;
+}
+
 static void timespec_now_shift(struct timespec *ts, unsigned long shift_ms)
 {
 	clock_gettime(CLOCK_REALTIME, ts);

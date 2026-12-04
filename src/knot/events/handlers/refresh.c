@@ -327,6 +327,14 @@ static void axfr_slave_sign_serial(zone_contents_t *new_contents, zone_t *zone,
 	zone_contents_set_soa_serial(new_contents, new_serial);
 }
 
+static int commit_xfr(struct refresh_data *data, zone_update_t *update)
+{
+	if (data->remote->block_notify_after_xfr) {
+		update->flags |= UPDATE_BLOCK_NOTIFY;
+	}
+	return zone_update_commit(data->conf, update);
+}
+
 static int axfr_finalize(struct refresh_data *data)
 {
 	zone_contents_t *new_zone = data->axfr.zone;
@@ -395,7 +403,7 @@ static int axfr_finalize(struct refresh_data *data)
 		return ret;
 	}
 
-	ret = zone_update_commit(data->conf, &up);
+	ret = commit_xfr(data, &up);
 	if (ret != KNOT_EOK) {
 		zone_update_clear(&up);
 		AXFRIN_LOG(LOG_WARNING, data,
@@ -681,7 +689,7 @@ static int ixfr_finalize(struct refresh_data *data)
 		return ret;
 	}
 
-	ret = zone_update_commit(data->conf, &up);
+	ret = commit_xfr(data, &up);
 	if (ret != KNOT_EOK) {
 		zone_update_clear(&up);
 		if (ret == KNOT_EEXTERNAL) {
@@ -1484,6 +1492,9 @@ int event_refresh(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 		return KNOT_ENOTSUP;
 	}
 
+	if (flags & ZONE_EVFLAG_USER) {
+		zone->zonefile.bootstrap_cnt = 0; // Restart delays on a manual refresh or retransfer.
+	}
 	try_refresh_ctx_t trctx = { 0 };
 
 	if (flags & ZONE_EVFLAG_AXFR) {
@@ -1547,7 +1558,7 @@ int event_refresh(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 	/* Reschedule events. */
 	replan_from_timers(conf, zone);
 	if (trctx.send_notify) {
-		zone_schedule_notify(conf, zone, 1);
+		zone_schedule_notify(conf, zone, 1, NOTIFY_ON_TRANSFER);
 	}
 	if (trctx.more_xfr && ret == KNOT_EOK) {
 		zone_schedule_update(conf, zone, ZONE_EVENT_REFRESH, 0);

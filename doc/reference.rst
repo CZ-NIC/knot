@@ -324,6 +324,8 @@ background-workers
 
 A number of workers (threads) used to execute background operations (zone
 loading, zone updates, etc.).
+Outgoing NOTIFY requests use a separate pool of the same size. Zone updates
+can proceed while a worker waits for a secondary's reply.
 
 Change of this parameter requires restart of the Knot server to take effect.
 
@@ -1311,7 +1313,11 @@ timer-db
 --------
 
 An explicit :ref:`specification<default_paths>` of the persistent timer
-database directory.
+database directory. Changing the directory at runtime does not restore zone
+timers. Published timers, including those of zones awaiting initial load,
+are synchronized to the new directory according to :ref:`timer-db-sync<database_timer-db-sync>`.
+If the same change also edits NOTIFY recipients, the copy reflects the new recipient list.
+In ``immediate`` mode, a clean shutdown retries a failed copy.
 
 *Default:* :ref:`storage<database_storage>`\ ``/timers``
 
@@ -1339,9 +1345,14 @@ Possible values:
 - ``never`` – Never written.
 - ``shutdown`` – Written once when the server is shut down.
 - ``immediate`` – Each zone writes its timers whenever they are modified.
+  Switching to this mode also writes pending changes to published timers.
   This mode might slow down zones' events if many zones are configured.
 - `INT` – A dedicated thread continuously iterates through the configured zones
   and writes their timers at the specified non-zero interval (in seconds).
+  Changing the interval at runtime adjusts the next sync relative to the
+  last completed pass. After a failed batch, the next sync compares all
+  published timers with the database. A published XFR freeze or thaw is
+  eligible for sync even while the zone awaits initial load approval.
 
 *Default:* ``shutdown``
 
@@ -3337,9 +3348,10 @@ At that point, validation and confirmation is awaited from the user
 (or potentially a user-defined script).
 
 .. NOTE::
-   In the case of server shutdown or configuration reload, the server waits
-   until all outstanding external validations are either committed or aborted,
-   or until the :ref:`external_timeout` elapses.
+   A configuration reload waits until outstanding external validations are
+   committed or aborted, or until the :ref:`external_timeout` elapses.
+   Shutdown does not wait for approval: it interrupts pending validations
+   and discards unapproved updates.
 
 In the referenced ``external`` section, it is possible to define paths to
 files where the new zone contents and/or differences are written

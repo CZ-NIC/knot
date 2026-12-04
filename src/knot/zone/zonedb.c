@@ -16,8 +16,7 @@
 static void discard_zone(zone_t *zone, bool abort_txn)
 {
 	// Don't flush if removed zone (no previous configuration available).
-	if (conf_rawid_exists(conf(), C_ZONE, zone->name, knot_dname_size(zone->name)) ||
-	    catalog_has_member(conf()->catalog, zone->name)) {
+	if (conf_zone_lookup(conf(), zone->name) == KNOT_EOK) {
 
 		// Flush if bootstrapped or if the journal doesn't exist.
 		if (!zone->zonefile.exists ||

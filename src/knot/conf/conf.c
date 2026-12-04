@@ -284,6 +284,23 @@ got_template:
 	return val;
 }
 
+int conf_zone_lookup(conf_t *conf, const knot_dname_t *name)
+{
+	int ret = conf_db_get(conf, &conf->read_txn, C_ZONE, NULL, name, knot_dname_size(name), NULL);
+	if (ret != KNOT_YP_EINVAL_ID && ret != KNOT_ENOENT) {
+		return ret;
+	}
+	if (conf->catalog == NULL) {
+		return KNOT_ENOENT;
+	}
+	const knot_dname_t *catz;
+	const char *group;
+	void *tofree;
+	ret = catalog_get_catz(conf->catalog, name, &catz, &group, &tofree);
+	free(tofree);
+	return ret;
+}
+
 conf_val_t conf_default_get_txn(
 	conf_t *conf,
 	knot_db_txn_t *txn,

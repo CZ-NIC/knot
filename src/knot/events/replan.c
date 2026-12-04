@@ -64,19 +64,32 @@ static void replan_from_zone(zone_t *zone, zone_t *old_zone)
 
 	const zone_event_type_t types[] = {
 		ZONE_EVENT_REFRESH,
-	        ZONE_EVENT_PURGE,
+		ZONE_EVENT_PURGE,
 		ZONE_EVENT_FLUSH,
 		ZONE_EVENT_BACKUP,
-		ZONE_EVENT_NOTIFY,
+		ZONE_EVENT_VALIDATE,
 		ZONE_EVENT_UFREEZE,
 		ZONE_EVENT_UTHAW,
 		ZONE_EVENT_INVALID
 	};
 
 	for (const zone_event_type_t *type = types; *type != ZONE_EVENT_INVALID; type++) {
-		time_t when = zone_events_get_time(old_zone, *type);
+		// Both zones are frozen. A caller may have timed out, leaving its
+		// event (including the transaction reservation) still pending.
+		pthread_mutex_lock(&old_zone->events.mx);
+		time_t when = zone_events_get_time_locked(&old_zone->events, *type);
+		zone_evflag_t flags = old_zone->events.flags[*type];
+		pthread_mutex_unlock(&old_zone->events.mx);
+		// Carry a requested full validation, not an automatic check of
+		// RRSIG expiry scheduled for the old contents and configuration.
+		if (*type == ZONE_EVENT_VALIDATE && !(flags & ZONE_EVFLAG_USER)) {
+			continue;
+		}
 		if (when > 0) {
-			zone_events_schedule_at(zone, *type, when);
+			if (*type == ZONE_EVENT_BACKUP) {
+				ATOMIC_SET(zone->backup_ctx, ATOMIC_XCHG(old_zone->backup_ctx, NULL));
+			}
+			zone_events_schedule_flags(zone, *type, when, flags, true);
 		}
 	}
 }

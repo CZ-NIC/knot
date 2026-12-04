@@ -16,8 +16,9 @@
  * \param[in]  ctl        Control context.
  * \param[in]  server     Server instance.
  * \param[in]  thread_idx Index of a thread which performs the operation.
+ * \param[in]  acceptor   This thread must remain available to accept validation replies.
  * \param[out] exclusive  All following CTLs shall (not) be processed exclusively by this thread.
  *
  * \return Error code, KNOT_EOK if successful.
  */
-int ctl_process(knot_ctl_t *ctl, server_t *server, unsigned thread_idx, bool *exclusive);
+int ctl_process(knot_ctl_t *ctl, server_t *server, unsigned thread_idx, bool acceptor, bool *exclusive);

@@ -263,7 +263,7 @@ static void process_requests(conf_t *conf, zone_t *zone, list_t *requests)
 	              "%.02f seconds", old_serial, new_serial,
 	              time_diff_ms(&t_start, &t_end) / 1000.0);
 
-	zone_schedule_notify(conf, zone, 1);
+	zone_schedule_notify(conf, zone, 1, NOTIFY_ON_CHANGE);
 }
 
 static int remote_forward(conf_t *conf, knot_request_t *request, conf_remote_t *remote,
@@ -393,6 +393,8 @@ static void send_update_response(conf_t *conf, zone_t *zone, knot_request_t *req
 		(void)process_query_sign_response(req->resp, &qdata);
 	}
 
+	// Even an authoritative update can block on the client's response socket.
+	worker_pool_external(zone->server->workers, true);
 	if (net_is_stream(req->fd)) {
 		if (req->tls_req_ctx.conn != NULL) {
 			(void)knot_tls_send(req->tls_req_ctx.conn, req->resp->wire,
@@ -434,6 +436,7 @@ static void send_update_response(conf_t *conf, zone_t *zone, knot_request_t *req
 			                     &req->remote);
 		}
 	}
+	worker_pool_external(zone->server->workers, false);
 }
 
 static void send_update_responses(conf_t *conf, zone_t *zone, list_t *updates)
@@ -520,7 +523,9 @@ int event_update(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 	if (forward) {
 		log_zone_info(zone->name,
 		              "DDNS, forwarding %zu updates", update_count);
+		worker_pool_external(zone->server->workers, true);
 		forward_requests(conf, zone, &updates);
+		worker_pool_external(zone->server->workers, false);
 	} else {
 		log_zone_info(zone->name,
 		              "DDNS, processing %zu updates", update_count);

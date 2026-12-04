@@ -7,7 +7,7 @@
 
 int event_expire(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 {
-	zone_perform_expire(conf, zone);
+	zone_perform_expire(conf, zone, false);
 
 	return KNOT_EOK;
 }
