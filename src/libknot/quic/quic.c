@@ -42,6 +42,10 @@
 
 #define TLS_CALLBACK_ERR     (-1)
 
+#if NGTCP2_VERSION_NUM < 0x011700   /* older than 1.23.0 */
+#define ngtcp2_conn_get_local_transport_params2 ngtcp2_conn_get_local_transport_params
+#endif
+
 typedef struct knot_tls_session {
 	node_t n;
 	gnutls_datum_t tls_session;
