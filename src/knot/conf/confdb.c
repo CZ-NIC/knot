@@ -656,7 +656,7 @@ int conf_db_get(
 	// Set the key0 code.
 	out.code = db_code(conf, txn, KEY0_ROOT, key0, DB_GET, &k[KEY0_POS]);
 	if (out.code != KNOT_EOK) {
-		if (id_len > 0) {
+		if (id_len > 0 && out.code == KNOT_ENOENT) {
 			out.code = KNOT_YP_EINVAL_ID;
 		}
 		goto get_error;
@@ -676,7 +676,9 @@ int conf_db_get(
 		// Check for existing id.
 		out.code = conf->api->find(txn, &key, &val, 0);
 		if (out.code != KNOT_EOK) {
-			out.code = KNOT_YP_EINVAL_ID;
+			if (out.code == KNOT_ENOENT) {
+				out.code = KNOT_YP_EINVAL_ID;
+			}
 			goto get_error;
 		}
 	}

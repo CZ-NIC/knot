@@ -53,6 +53,9 @@ const char* zs_strerror(const int code) { return NULL; }
 
 #include <urcu.h>
 
+void *rcu_dereference_sym(void *p) { return p; }
+void *rcu_dereference_sym2(void **p) { return CMM_LOAD_SHARED(*p); }
+
 #if defined(rcu_read_lock_memb)
 void urcu_memb_call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head)) { }
 void urcu_memb_read_lock(void) { }

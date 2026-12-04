@@ -3,6 +3,7 @@
  *  For more information, see <https://www.knot-dns.cz/>
  */
 
+#include <lmdb.h>
 #include <string.h>
 #include <urcu.h>
 
@@ -14,6 +15,7 @@
 #include "knot/common/log.h"
 #include "knot/nameserver/query_module.h"
 #include "libknot/libknot.h"
+#include "libknot/quic/tls_common.h"
 #include "libknot/yparser/ypformat.h"
 #include "libknot/yparser/yptrafo.h"
 #include "contrib/files.h"
@@ -69,6 +71,8 @@ static int init_and_check(
 	}
 }
 
+static void reader_put(struct conf_reader *reader);
+
 int conf_refresh_txn(
 	conf_t *conf)
 {
@@ -76,10 +80,13 @@ int conf_refresh_txn(
 		return KNOT_EINVAL;
 	}
 
-	// Close previously opened transaction.
+	// Refresh both reads together if this server configuration was pinned.
+	bool pinned = conf->notify_reader != NULL;
+	reader_put(conf->notify_reader);
+	conf->notify_reader = NULL;
 	conf->api->txn_abort(&conf->read_txn);
-
-	return conf->api->txn_begin(conf->db, &conf->read_txn, KNOT_DB_RDONLY);
+	int ret = conf->api->txn_begin(conf->db, &conf->read_txn, KNOT_DB_RDONLY);
+	return ret == KNOT_EOK && pinned ? conf_pin_notify(conf) : ret;
 }
 
 static void refresh_hostname(
@@ -417,10 +424,115 @@ new_error:
 	return ret;
 }
 
-int conf_clone(
-	conf_t **conf)
+// LMDB cannot open a new reader at an older transaction ID. Keep one private
+// NOTLS reader for a publication before it can be superseded in the database.
+// In the usual case each worker uses its own reader. Otherwise they can
+// still do point lookups on the pinned generation. Only the LMDB calls need
+// serialization; their immutable results remain valid until the last release.
+typedef struct conf_reader {
+	const knot_db_api_t *api;
+	knot_db_txn_t txn;
+	pthread_mutex_t lock;
+	size_t refs;
+} conf_reader_t;
+
+static void reader_put(conf_reader_t *reader)
 {
-	if (conf == NULL || s_conf == NULL) {
+	if (reader != NULL) {
+		pthread_mutex_lock(&reader->lock);
+		bool last = --reader->refs == 0;
+		pthread_mutex_unlock(&reader->lock);
+		if (last) {
+			reader->api->txn_abort(&reader->txn);
+			pthread_mutex_destroy(&reader->lock);
+			free(reader);
+		}
+	}
+}
+
+static int open_published_txn(const conf_t *source, knot_db_txn_t *txn)
+{
+	int ret = source->api->txn_begin(source->db, txn, KNOT_DB_RDONLY);
+	if (ret == KNOT_EOK && mdb_txn_id(txn->txn) != mdb_txn_id(source->read_txn.txn)) {
+		source->api->txn_abort(txn);
+		txn->txn = NULL;
+		return KNOT_ETRYAGAIN;
+	}
+	return ret;
+}
+
+int conf_pin_notify(conf_t *conf)
+{
+	if (conf == NULL) {
+		return KNOT_EINVAL;
+	}
+	if (conf->notify_reader != NULL) {
+		return KNOT_EOK;
+	}
+	conf_reader_t *reader = calloc(1, sizeof(*reader));
+	if (reader == NULL) {
+		return KNOT_ENOMEM;
+	}
+	int ret = open_published_txn(conf, &reader->txn);
+	if (ret != KNOT_EOK) {
+		free(reader);
+		return ret;
+	}
+	ret = pthread_mutex_init(&reader->lock, NULL);
+	if (ret != 0) {
+		conf->api->txn_abort(&reader->txn);
+		free(reader);
+		return knot_map_errno_code(ret);
+	}
+	reader->api = conf->api;
+	reader->refs = 1;
+	conf->notify_reader = reader;
+	return KNOT_EOK;
+}
+
+static int reader_find(knot_db_txn_t *txn, knot_db_val_t *key, knot_db_val_t *val, unsigned flags)
+{
+	conf_reader_t *reader = txn->txn;
+	pthread_mutex_lock(&reader->lock);
+	int ret = reader->api->find(&reader->txn, key, val, flags);
+	pthread_mutex_unlock(&reader->lock);
+	return ret;
+}
+
+static void reader_close(knot_db_txn_t *txn)
+{
+	reader_put(txn->txn);
+}
+
+// NOTIFY walks value blobs (including remotes groups), not database cursors.
+static const knot_db_api_t NOTIFY_READER_API = {
+	.find = reader_find,
+	.txn_abort = reader_close,
+};
+
+static int open_clone_txn(conf_t *out, const conf_t *source, bool notify)
+{
+	if (!notify) {
+		return out->api->txn_begin(out->db, &out->read_txn, KNOT_DB_RDONLY);
+	}
+	int ret = open_published_txn(source, &out->read_txn);
+	conf_reader_t *reader = source->notify_reader;
+	if (ret == KNOT_EOK || reader == NULL) {
+		return ret;
+	}
+	// No usable private reader (including when all LMDB slots are occupied).
+	pthread_mutex_lock(&reader->lock);
+	reader->refs++;
+	pthread_mutex_unlock(&reader->lock);
+	out->read_txn.txn = reader;
+	out->api = &NOTIFY_READER_API;
+	return KNOT_EOK;
+}
+
+static int clone_config(conf_t **conf, bool notify)
+{
+	const conf_t *source = rcu_dereference(s_conf);
+	if (conf == NULL || source == NULL) {
 		return KNOT_EINVAL;
 	}
 
@@ -430,15 +542,15 @@ int conf_clone(
 	}
 
 	// Initialize config schema.
-	int ret = yp_schema_copy(&out->schema, s_conf->schema);
+	int ret = yp_schema_copy(&out->schema, source->schema);
 	if (ret != KNOT_EOK) {
 		free(out);
 		return ret;
 	}
 
 	// Set shared items.
-	out->api = s_conf->api;
-	out->db = s_conf->db;
+	out->api = source->api;
+	out->db = source->db;
 
 	// Initialize query modules list.
 	out->query_modules = malloc(sizeof(list_t));
@@ -449,35 +561,42 @@ int conf_clone(
 	}
 	init_list(out->query_modules);
 
-	// Open common read-only transaction.
-	ret = conf_refresh_txn(out);
+	out->is_clone = true;
+	ret = open_clone_txn(out, source, notify);
 	if (ret != KNOT_EOK) {
-		free(out->query_modules);
-		yp_schema_free(out->schema);
-		free(out);
+		conf_free(out);
 		return ret;
 	}
 
 	// Copy the filename.
-	if (s_conf->filename != NULL) {
-		out->filename = strdup(s_conf->filename);
+	if (source->filename != NULL) {
+		out->filename = strdup(source->filename);
 	}
 
 	// Copy the hostname.
-	if (s_conf->hostname != NULL) {
-		out->hostname = strdup(s_conf->hostname);
+	if (source->hostname != NULL) {
+		out->hostname = strdup(source->hostname);
 	}
 
-	out->catalog = s_conf->catalog;
+	out->catalog = source->catalog;
+	out->notify_creds = knot_creds_snapshot(source->notify_creds);
 
 	// Initialize cached values.
 	init_cache(out, false);
 
-	out->is_clone = true;
-
 	*conf = out;
 
 	return KNOT_EOK;
+}
+
+int conf_clone(conf_t **conf)
+{
+	return clone_config(conf, false);
+}
+
+int conf_clone_notify(conf_t **conf)
+{
+	return clone_config(conf, true);
 }
 
 conf_t *conf_update(
@@ -537,6 +656,8 @@ void conf_free(
 		return;
 	}
 
+	reader_put(conf->notify_reader);
+	knot_creds_free(conf->notify_creds);
 	yp_schema_free(conf->schema);
 	free(conf->filename);
 	free(conf->hostname);

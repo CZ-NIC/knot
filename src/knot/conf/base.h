@@ -31,7 +31,7 @@
 #define CONF_MAX_BG_WORKERS	512
 /*! Maximum number of concurrent DB readers. */
 #define CONF_MAX_DB_READERS	(CONF_MAX_UDP_WORKERS + CONF_MAX_TCP_WORKERS + \
-				 CONF_MAX_BG_WORKERS + 10 + 128 /* Utils, XDP workers */)
+				 2 * CONF_MAX_BG_WORKERS + 10 + 128 /* Utils, XDP workers */)
 
 /*! Configuration specific logging. */
 #define CONF_LOG(severity, msg, ...) do { \
@@ -184,6 +184,10 @@ typedef struct {
 	list_t *query_modules;
 	/*! Default query modules plan. */
 	struct query_plan *query_plan;
+	/*! Loaded client credentials used by outgoing NOTIFY; immutable for this publication. */
+	struct knot_creds *notify_creds;
+	/*! Private reader pinned before this server configuration takes effect. */
+	struct conf_reader *notify_reader;
 	/*! Zone catalog database. */
 	struct catalog *catalog;
 } conf_t;
@@ -257,6 +261,13 @@ int conf_new(
 int conf_clone(
 	conf_t **conf
 );
+
+/*! Pin the transaction for NOTIFY before starting workers or publishing a replacement. */
+int conf_pin_notify(conf_t *conf);
+
+/*! Clone the published route and credential generation under RCU. For NOTIFY
+ *  configuration getters only (point lookups, not database cursors or edits). */
+int conf_clone_notify(conf_t **conf);
 
 /*!
  * Replaces the active configuration with the specified one.

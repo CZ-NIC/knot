@@ -467,6 +467,18 @@ static void iter_finish(knot_db_iter_t *iter)
 
 static int find(knot_db_txn_t *txn, knot_db_val_t *key, knot_db_val_t *val, unsigned flags)
 {
+	// Exact config lookups must distinguish a missing key from a read error.
+	if (flags == 0 && key != NULL) {
+		struct lmdb_env *env = txn->db;
+		MDB_val k = { key->len, key->data }, v;
+		int ret = mdb_get(txn->txn, env->dbi, &k, &v);
+		if (ret == MDB_SUCCESS) {
+			val->data = v.mv_data;
+			val->len = v.mv_size;
+		}
+		return lmdb_error_to_knot(ret);
+	}
+
 	knot_db_iter_t *iter = iter_begin(txn, KNOT_DB_NOOP);
 	if (iter == NULL) {
 		return KNOT_ERROR;
