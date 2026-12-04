@@ -125,10 +125,7 @@ int knot_edns_cookie_server_check(const knot_edns_cookie_t *sc,
 		return KNOT_EINVAL;
 	}
 
-	uint32_t cookie_time;
-	memcpy(&cookie_time, &sc->data[4], sizeof(cookie_time));
-	cookie_time = be32toh(cookie_time);
-
+	uint32_t cookie_time = knot_edns_cookie_timestamp(sc);
 	uint32_t min_time = params->timestamp - params->lifetime_before;
 	uint32_t max_time = params->timestamp + params->lifetime_after;
 	if (cookie_time < min_time || cookie_time > max_time) {

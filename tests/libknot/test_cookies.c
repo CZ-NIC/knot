@@ -159,5 +159,17 @@ int main(int argc, char *argv[])
 	server_check(&c6_sa, s_secret7, &sc, &cc, 1559741961 - 300, "last new", KNOT_EOK);
 	server_check(&c6_sa, s_secret7, &sc, &cc, 1559741961 - 301, "too new", KNOT_ERANGE);
 
+	// Server Cookie renewal (RFC 9018 section 4.3)
+
+	const uint32_t t_issue = 1559741961;
+	const uint32_t t_renew = t_issue + 1801; // More than half an hour old.
+	knot_edns_cookie_t sc_renewed = server_generate_at(&c6_sa, s_secret7, t_renew, &cc, "renewal");
+	ok(memcmp(sc.data + 8, sc_renewed.data + 8, sc.len - 8) != 0, "renewal: cookie changed");
+	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_renew, "renewal: fresh cookie valid", KNOT_EOK);
+	server_check(&c6_sa, s_secret7, &sc,         &cc, t_issue + 3601, "renewal: original cookie expired", KNOT_ERANGE);
+	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_issue + 3601, "renewal: renewed cookie still valid", KNOT_EOK);
+	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_renew + 3600, "renewal: renewed cookie last old", KNOT_EOK);
+	server_check(&c6_sa, s_secret7, &sc_renewed, &cc, t_renew + 3601, "renewal: renewed cookie too old", KNOT_ERANGE);
+
 	return 0;
 }
