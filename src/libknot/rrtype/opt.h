@@ -627,6 +627,22 @@ int knot_edns_cookie_parse(knot_edns_cookie_t *cc, knot_edns_cookie_t *sc,
                            const uint8_t *option, uint16_t option_len);
 
 /*!
+ * \brief Gets the parsed EDNS Cookie timestamp.
+ *
+ * \param[in] c  EDNS cookie.
+ *
+ * \return Timestamp value, or 0.
+ */
+inline static uint32_t knot_edns_cookie_timestamp(const knot_edns_cookie_t *c)
+{
+	if (c == NULL || c->len < KNOT_EDNS_COOKIE_SRVR_MIN_SIZE) {
+		return 0;
+	} else {
+		return knot_wire_read_u32(&c->data[4]);
+	}
+}
+
+/*!
  * \brief Writes EDNS Zone version wire data.
  *
  * \param[out] option      EDNS option data buffer.

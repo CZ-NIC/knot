@@ -12,7 +12,6 @@
 #include "contrib/atomic.h"
 #include "contrib/threads.h"
 #include "contrib/string.h"
-#include "libknot/dnssec/random.h"
 
 #define BADCOOKIE_CTR_INIT	1
 
@@ -134,6 +133,18 @@ static int put_cookie(knotd_qdata_t *qdata, knot_pkt_t *pkt,
 	return KNOT_EOK;
 }
 
+// Loads the secret with the given index into the cookie parameters.
+static void params_set_secret(knot_edns_cookie_params_t *params,
+                              const cookies_ctx_t *ctx, int idx)
+{
+	assert(params && ctx && idx >= 0 && idx < ctx->secret_cnt);
+
+	uint64_t variable = ATOMIC_GET(ctx->secret[idx].variable);
+	memcpy(params->secret, &variable, sizeof(variable));
+	memcpy(params->secret + sizeof(variable), &ctx->secret[idx].constant,
+	       sizeof(ctx->secret[idx].constant));
+}
+
 static knotd_state_t cookies_process(knotd_state_t state, knot_pkt_t *pkt,
                                      knotd_qdata_t *qdata, knotd_mod_t *mod)
 {
@@ -174,10 +185,7 @@ static knotd_state_t cookies_process(knotd_state_t state, knot_pkt_t *pkt,
 
 	// Try the old secret first to ensure the new secret stays in the params.
 	for (int i = ctx->secret_cnt - 1; i >= 0; --i) {
-		uint64_t current_secret = ATOMIC_GET(ctx->secret[i].variable);
-		memcpy(params.secret, &current_secret, sizeof(current_secret));
-		memcpy(params.secret + sizeof(current_secret), &ctx->secret[i].constant,
-		       sizeof(ctx->secret[i].constant));
+		params_set_secret(&params, ctx, i);
 
 		// Compare server cookie.
 		ret = knot_edns_cookie_server_check(&sc, &cc, &params);
@@ -217,7 +225,17 @@ static knotd_state_t cookies_process(knotd_state_t state, knot_pkt_t *pkt,
 		}
 	}
 
-	// Reuse valid server cookie.
+	uint32_t cookie_time = knot_edns_cookie_timestamp(&sc);
+	if ((int32_t)(params.timestamp - cookie_time) > 1800) { // RFC 9018 section 4.3
+		// The cookie is valid. Renew it if it is older than half an hour,
+		// so that a client which keeps querying never hits the expiry.
+		params_set_secret(&params, ctx, 0);
+		if (knot_edns_cookie_server_generate(&sc, &cc, &params) != KNOT_EOK) {
+			return KNOTD_STATE_FAIL;
+		}
+	}
+
+	// Reuse valid (or just renewed) server cookie.
 	ret = put_cookie(qdata, pkt, &cc, &sc);
 	if (ret != KNOT_EOK) {
 		return KNOTD_STATE_FAIL;
