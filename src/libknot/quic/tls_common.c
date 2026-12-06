@@ -49,10 +49,22 @@ const char *knot_tls_priority(bool tls12)
 #define TLS_COMPAT      ""
 #endif
 
+/* With ML-KEM, X25519 is replaced by X25519-MLKEM768 rather than offered
+ * alongside it. GnuTLS treats them as overlapping, so the client wouldn't
+ * send a separate X25519 key share, and a GnuTLS server without ML-KEM,
+ * which selects the group by the supported_groups order regardless of the
+ * received key shares, would pick X25519 and send a HelloRetryRequest. */
+#if HAVE_MLDSA44
+#define GROUP_X25519    "+GROUP-X25519-MLKEM768:"
+#else
+#define GROUP_X25519    "+GROUP-X25519:"
+#endif
+
 #define COMMON_PRIORITY "-VERS-ALL:+VERS-TLS1.3:" \
                         TLS_COMPAT \
-                        "-GROUP-ALL:+GROUP-X25519:+GROUP-SECP256R1:" \
-                                   "+GROUP-SECP384R1:+GROUP-SECP521R1"
+                        "-GROUP-ALL:" GROUP_X25519 \
+                                    "+GROUP-SECP256R1:" /* Mandatory for TLS 1.3. */ \
+                                    "+GROUP-SECP384R1" /* Just in case. */
 #define TLS12           ":+VERS-TLS1.2"
 
 	return tls12 ? COMMON_PRIORITY TLS12 : COMMON_PRIORITY;
