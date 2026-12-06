@@ -477,6 +477,9 @@ int knot_tls_session(struct gnutls_session_int **session,
 	}
 
 	gnutls_init_flags_t tls_flags = GNUTLS_NO_SIGNAL;
+	if (!server) {
+		tls_flags |= GNUTLS_KEY_SHARE_TOP2;
+	}
 	if (early_data) {
 		tls_flags |= GNUTLS_ENABLE_EARLY_DATA | GNUTLS_NO_AUTO_SEND_TICKET;
 #ifdef ENABLE_QUIC // Next flags aren't available in older GnuTLS versions.

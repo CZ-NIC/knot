@@ -502,7 +502,7 @@ int tls_ctx_init(tls_ctx_t *ctx, const tls_params_t *params,
 		return KNOT_ERROR;
 	}
 
-	ret = gnutls_init(&ctx->session, GNUTLS_CLIENT | flags);
+	ret = gnutls_init(&ctx->session, GNUTLS_CLIENT | GNUTLS_KEY_SHARE_TOP2 | flags);
 	if (ret != GNUTLS_E_SUCCESS) {
 		return KNOT_ENOMEM;
 	}
