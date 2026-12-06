@@ -12,11 +12,18 @@
 #include <stdlib.h>
 #include <pthread.h>
 
+typedef enum {
+	TIMER_SNAPSHOTS_ALL,
+	TIMER_SNAPSHOTS_PAUSED,
+	TIMER_SNAPSHOTS_CONFIGURED,
+} timer_snapshot_mode_t;
+
 typedef struct knot_lmdb_db {
 	MDB_dbi dbi;
 	MDB_env *env;
 	pthread_mutex_t opening_mutex;
 	bool migration_allowed;
+	timer_snapshot_mode_t timer_snapshots; // Protected by opening_mutex.
 
 	// those are static options. Set them after knot_lmdb_init().
 	unsigned maxdbs;
@@ -103,6 +110,9 @@ size_t knot_lmdb_copy_size(knot_lmdb_db_t *to_copy);
  * \return KNOT_E*
  */
 int knot_lmdb_open(knot_lmdb_db_t *db);
+
+/*! As knot_lmdb_open(), with opening_mutex already held by the caller. */
+int knot_lmdb_open_locked(knot_lmdb_db_t *db);
 
 /*!
  * \brief Close the database, but keep it initialised.

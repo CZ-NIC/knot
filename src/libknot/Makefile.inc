@@ -141,6 +141,7 @@ libknot_la_SOURCES = \
 	libknot/packet/rrset-wire.c		\
 	libknot/probe/data.c			\
 	libknot/probe/probe.c			\
+	libknot/quic/session.h			\
 	libknot/quic/tls.c			\
 	libknot/quic/tls_common.c		\
 	libknot/rdataset.c			\

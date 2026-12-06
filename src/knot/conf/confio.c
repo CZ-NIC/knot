@@ -4,6 +4,7 @@
  */
 
 #include <assert.h>
+#include <lmdb.h>
 
 #include "knot/catalog/catalog_db.h"
 #include "knot/common/log.h"
@@ -87,7 +88,12 @@ int conf_io_begin(
 
 	// Reset master transaction flags.
 	if (!child) {
-		conf()->io.flags = CONF_IO_FACTIVE;
+		// No other writer can advance the database now. If the last commit
+		// wasn't published, this edit alone isn't the delta from the server.
+		MDB_envinfo base;
+		bool current = mdb_env_info(mdb_txn_env(txn->txn), &base) == MDB_SUCCESS &&
+		               base.me_last_txnid == mdb_txn_id(conf()->read_txn.txn);
+		conf()->io.flags = current ? CONF_IO_FACTIVE : YP_FNONE;
 		if (conf()->io.zones != NULL) {
 			trie_clear(conf()->io.zones);
 		}
@@ -915,8 +921,13 @@ static void upd_changes(
 		return;
 	}
 
-	// Don't process each zone individually, process all instead.
-	if (any_id) {
+	// If we can't record a named edit, treat it like an edit to all zones.
+	if (!any_id && conf()->io.zones == NULL) {
+		conf()->io.zones = trie_create(NULL);
+	}
+	trie_t *zones = conf()->io.zones;
+	trie_val_t *val = (!any_id && zones != NULL) ? trie_get_ins(zones, io->id, io->id_len) : NULL;
+	if (val == NULL) {
 		// Diff all zone changes.
 		conf()->io.flags |= CONF_IO_FCHECK_ZONES | CONF_IO_FDIFF_ZONES;
 
@@ -927,18 +938,6 @@ static void upd_changes(
 		return;
 	}
 
-	// Prepare zone changes storage if it doesn't exist.
-	trie_t *zones = conf()->io.zones;
-	if (zones == NULL) {
-		zones = trie_create(NULL);
-		if (zones == NULL) {
-			return;
-		}
-		conf()->io.zones = zones;
-	}
-
-	// Get zone status or create new.
-	trie_val_t *val = trie_get_ins(zones, io->id, io->id_len);
 	conf_io_type_t *current = (conf_io_type_t *)val;
 
 	switch (type) {

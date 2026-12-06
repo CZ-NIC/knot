@@ -9,6 +9,7 @@
 #include "knot/conf/confio.h"
 #include "knot/conf/tools.h"
 #include "libknot/yparser/yptrafo.h"
+#include "contrib/lmdb/lmdb.h"
 #include "contrib/string.h"
 #include "contrib/openbsd/strlcat.h"
 
@@ -174,6 +175,7 @@ static void test_conf_io_begin(void)
 	SKIP_OPENBSD
 #else
 	ok(conf_io_begin(false) == KNOT_EOK, "begin parent txn");
+	ok(conf()->io.flags & CONF_IO_FACTIVE, "edit based on running configuration can apply its delta");
 	ok(conf()->io.txn == &(conf()->io.txn_stack[0]), "check txn depth");
 
 	ok(conf_io_begin(false) == KNOT_TXN_EEXISTS, "begin another parent txn");
@@ -444,8 +446,46 @@ static void test_conf_io_set(void)
 
 	ok(conf_io_commit(false) == KNOT_EOK, "commit txn");
 
-	// Update read-only transaction.
-	ok(conf_refresh_txn(conf()) == KNOT_EOK, "update read-only txn");
+	// The commit has not been published (and activation can still fail).
+	ok(conf_io_begin(false) == KNOT_EOK, "begin edit against unpublished commit");
+	ok(!(conf()->io.flags & CONF_IO_FACTIVE), "repair must not apply only its own delta");
+	ok(conf_io_abort(false) == KNOT_EOK, "abort repair");
+	conf_t *snapshot = NULL, *next = NULL;
+	is_int(KNOT_EOK, conf_clone_notify(&snapshot), "worker can still use the last publication");
+	val = conf_get(snapshot, C_SERVER, C_VERSION);
+	is_int(KNOT_ENOENT, val.code, "committed edit not exposed to worker");
+
+	is_int(KNOT_EOK, conf_clone(&next), "reload can read committed edit");
+	is_int(KNOT_EOK, conf_pin_notify(next), "pin replacement reader");
+
+	// No more readers can be opened. NOTIFY must still see the old
+	// publication, not the committed edit that the reload is about to install.
+	knot_db_txn_t readers[CONF_MAX_DB_READERS];
+	size_t used = 0;
+	while (used < CONF_MAX_DB_READERS &&
+	       conf()->api->txn_begin(conf()->db, &readers[used], KNOT_DB_RDONLY) == KNOT_EOK) {
+		used++;
+	}
+	conf_t *ordinary = NULL, *pinned = NULL;
+	is_int(MDB_READERS_FULL, conf_clone(&ordinary), "ordinary clone needs a private reader");
+	conf_free(ordinary);
+	is_int(KNOT_EOK, conf_clone_notify(&pinned), "NOTIFY clones the publication with no free reader slots");
+	while (used > 0) {
+		conf()->api->txn_abort(&readers[--used]);
+	}
+	conf_update(next, CONF_UPD_FCONFIO);
+	val = conf_get(snapshot, C_SERVER, C_VERSION);
+	is_int(KNOT_ENOENT, val.code, "worker outlives old publication");
+	conf_free(snapshot);
+	if (pinned != NULL) {
+		val = conf_get(pinned, C_SERVER, C_VERSION);
+		is_int(KNOT_ENOENT, val.code, "reader-limit fallback retains old publication until released");
+		conf_free(pinned);
+	}
+	is_int(KNOT_EOK, conf_clone_notify(&snapshot), "worker can use replacement");
+	val = conf_get(snapshot, C_SERVER, C_VERSION);
+	ok(val.code == KNOT_EOK && strcmp(conf_str(&val), "text") == 0, "new worker sees published edit");
+	conf_free(snapshot);
 }
 
 static void test_conf_io_unset(void)
@@ -1066,6 +1106,7 @@ int main(int argc, char *argv[])
 	plan_lazy();
 
 	ok(test_conf("", test_schema) == KNOT_EOK, "Prepare configuration");
+	is_int(KNOT_EOK, conf_pin_notify(conf()), "pin initial server configuration");
 
 	diag("conf_io_begin");
 	test_conf_io_begin();

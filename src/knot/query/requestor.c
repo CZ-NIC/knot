@@ -48,7 +48,8 @@ static int request_ensure_connected(knot_request_t *request, bool *reused_fd, in
 
 	int sock_type = use_tcp(request) ? SOCK_STREAM : SOCK_DGRAM;
 
-	if (sock_type == SOCK_STREAM) {
+	// Only unencrypted streams are returned to this pool.
+	if (sock_type == SOCK_STREAM && !use_tls(request)) {
 		request->fd = (int)conn_pool_get(global_conn_pool,
 		                                 &request->source,
 		                                 &request->remote,
@@ -59,18 +60,19 @@ static int request_ensure_connected(knot_request_t *request, bool *reused_fd, in
 			}
 			return KNOT_EOK;
 		}
-
-		if (knot_unreachable_is(global_unreachables, &request->remote,
-		                        &request->source, request->source_dev)) {
-			return KNOT_EUNREACH;
-		}
+	}
+	if (sock_type == SOCK_STREAM && knot_unreachable_is(global_unreachables, &request->remote,
+	                                                    &request->source, request->source_dev)) {
+		return KNOT_EUNREACH;
 	}
 
-	request->fd = net_connected_socket(sock_type,
-	                                   &request->remote,
-	                                   &request->source,
-	                                   request->source_dev);
+	bool attempted;
+	request->fd = net_connected_socket_ex(sock_type, &request->remote, &request->source,
+	                                      request->source_dev, use_tcp(request) ? &timeout_ms : NULL, &attempted);
 	if (request->fd < 0) {
+		// A destination failure counts. A usable fd by itself doesn't: local
+		// TLS setup or the first socket write may still fail before transmission.
+		request->attempted |= attempted;
 		if (request->fd == KNOT_ETIMEOUT) {
 			knot_unreachable_add(global_unreachables, &request->remote,
 			                     &request->source, request->source_dev);
@@ -88,10 +90,7 @@ static int request_ensure_connected(knot_request_t *request, bool *reused_fd, in
 		if (request->flags & KNOT_REQUEST_1RTT) {
 			reused_fd = NULL;
 		}
-		int ret = knot_qreq_connect(&request->quic_ctx, request->fd,
-		                            &request->remote, &request->source,
-		                            request->creds, request->hostnames,
-		                            request->pins, reused_fd, timeout_ms);
+		int ret = knot_qreq_connect(request, reused_fd, timeout_ms);
 		if (ret != KNOT_EOK) {
 			close(request->fd);
 			request->fd = -1;
@@ -105,10 +104,7 @@ static int request_ensure_connected(knot_request_t *request, bool *reused_fd, in
 	if (use_tls(request)) {
 		assert(!use_quic(request));
 
-		int ret = knot_tls_req_ctx_init(&request->tls_req_ctx, request->fd,
-		                                &request->remote, &request->source,
-		                                request->creds, request->hostnames,
-		                                request->pins, reused_fd, timeout_ms);
+		int ret = knot_tls_req_ctx_init(request, reused_fd, timeout_ms);
 		if (ret != KNOT_EOK) {
 			close(request->fd);
 			request->fd = -1;
@@ -121,8 +117,6 @@ static int request_ensure_connected(knot_request_t *request, bool *reused_fd, in
 
 static int request_send(knot_request_t *request, int timeout_ms, bool *reused_fd)
 {
-	/* Initiate non-blocking connect if not connected. */
-	*reused_fd = false;
 	int ret = request_ensure_connected(request, reused_fd, timeout_ms);
 	if (ret != KNOT_EOK) {
 		return ret;
@@ -145,13 +139,11 @@ static int request_send(knot_request_t *request, int timeout_ms, bool *reused_fd
 		assert(0);
 #endif // ENABLE_QUIC
 	} else if (use_tcp(request)) {
-		ret = net_dns_tcp_send(request->fd, wire, wire_len, timeout_ms);
-		if (ret == KNOT_ETIMEOUT) { // Includes establishing conn which times out.
-			knot_unreachable_add(global_unreachables, &request->remote,
-			                     &request->source, request->source_dev);
-		}
+		ret = net_dns_tcp_send_ex(request->fd, wire, wire_len, timeout_ms, &request->attempted);
 	} else {
-		ret = net_dgram_send(request->fd, wire, wire_len, NULL);
+		struct iovec iov = { wire, wire_len };
+		struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1 };
+		ret = net_msg_send(request->fd, &msg, 0, &request->attempted);
 	}
 	if (ret < 0) {
 		return ret;
@@ -377,6 +369,8 @@ static int request_reset(knot_requestor_t *req, knot_request_t *last)
 static int request_produce(knot_requestor_t *req, knot_request_t *last,
                            int timeout_ms)
 {
+	last->attempted = false;
+	req->layer.flags &= ~KNOT_REQUESTOR_ATTEMPTED;
 	knot_layer_produce(&req->layer, last->query);
 
 	/* RFC 9250 4.2.1: a DNS message over QUIC carries message ID 0, the stream
@@ -509,6 +503,9 @@ int knot_requestor_exec(knot_requestor_t *requestor, knot_request_t *request,
 	/* Do I/O until the processing is satisfied or fails. */
 	while (layer_active(requestor->layer.state)) {
 		ret = request_io(requestor, request, timeout_ms);
+		if (request->attempted) {
+			requestor->layer.flags |= KNOT_REQUESTOR_ATTEMPTED;
+		}
 		if (ret != KNOT_EOK) {
 			knot_layer_finish(&requestor->layer);
 			return ret;

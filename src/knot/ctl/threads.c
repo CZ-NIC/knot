@@ -108,7 +108,7 @@ static void *ctl_process_thread(void *arg)
 		pthread_mutex_unlock(&ctx->mutex);
 
 		// Not IDLE, ctx can be read without locking.
-		int ret = ctl_process(ctx->ctl, ctx->server, ctx->thread_idx, &exclusive);
+		int ret = ctl_process(ctx->ctl, ctx->server, ctx->thread_idx, false, &exclusive);
 
 		pthread_mutex_lock(&ctx->mutex);
 		ctx->ret = ret;
@@ -221,7 +221,7 @@ static int ctl_socket_thr(struct dthread *dt)
 
 		if (thr_exclusive ||
 		    find_free_ctx(concurrent_ctxs, sock_thr_count, thr_ctl) == NULL) {
-			ret = ctl_process(thr_ctl, ctx->server, thr_idx, &thr_exclusive);
+			ret = ctl_process(thr_ctl, ctx->server, thr_idx, true, &thr_exclusive);
 			knot_ctl_close(thr_ctl);
 		}
 		if (ret == KNOT_CTL_ESTOP) {
@@ -230,11 +230,11 @@ static int ctl_socket_thr(struct dthread *dt)
 		}
 	}
 
-	ctl_finalize_ctxs(concurrent_ctxs, sock_thr_count);
-
 	if (stopped) {
-		(void)kill(getpid(), SIGTERM);
+		(void)kill(getpid(), SIGTERM); // Wake main before joining a command waiting for validation.
 	}
+
+	ctl_finalize_ctxs(concurrent_ctxs, sock_thr_count);
 
 	return 0;
 }

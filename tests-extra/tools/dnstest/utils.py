@@ -25,6 +25,13 @@ class Failed(Exception):
     """Exception for serious error."""
     pass
 
+def wait_for(check, message, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not check():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(message)
+        time.sleep(0.05)
+
 def prepare_dir(path):
     try:
         os.makedirs(path)

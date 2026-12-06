@@ -107,6 +107,11 @@ void test_full(zone_t *zone, zs_scanner_t *sc)
 	/* Init update */
 	int ret = zone_update_init(&update, zone, UPDATE_FULL);
 	is_int(KNOT_EOK, ret, "zone update: init full");
+	bool pinned = knot_sem_trywait(&zone->cow_lock);
+	ok(!pinned, "unpublished full update excludes an unloaded-zone restore pin");
+	if (pinned) {
+		knot_sem_post(&zone->cow_lock);
+	}
 
 	if (zs_set_input_string(sc, zone_str1, strlen(zone_str1)) != 0 ||
 	    zs_parse_all(sc) != 0) {
@@ -326,6 +331,11 @@ int main(int argc, char *argv[])
 	assert(apex);
 	zone_t *zone = zone_new(apex);
 	zone->server = &server;
+	bool pinned = knot_sem_trywait(&zone->cow_lock);
+	ok(pinned, "idle unloaded zone admits a restore pin");
+	if (pinned) {
+		knot_sem_post(&zone->cow_lock);
+	}
 
 	/* Setup zscanner */
 	zs_scanner_t sc;

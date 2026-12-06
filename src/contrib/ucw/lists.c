@@ -246,14 +246,17 @@ void ptrlist_rem(ptrnode_t *node, knot_mm_t *mm)
  * \p val: pointer to remove
  * \p mm: memory context
  */
-void ptrlist_find_rem(list_t *list, void *val, knot_mm_t *mm)
+bool ptrlist_find_rem(list_t *list, void *val, knot_mm_t *mm)
 {
+	bool found = false;
 	ptrnode_t *n, *nxt;
 	WALK_LIST_DELSAFE(n, nxt, *list) {
 		if (n->d == val) {
 			ptrlist_rem(n, mm);
+			found = true;
 		}
 	}
+	return found;
 }
 
 /**

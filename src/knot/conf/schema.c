@@ -228,7 +228,7 @@ static const yp_item_t desc_server[] = {
 	{ C_IDENT,                YP_TSTR,  YP_VNONE },
 	{ C_VERSION,              YP_TSTR,  YP_VNONE },
 	{ C_NSID,                 YP_THEX,  YP_VNONE },
-	{ C_RUNDIR,               YP_TSTR,  YP_VSTR = { RUN_DIR } },
+	{ C_RUNDIR,               YP_TSTR,  YP_VSTR = { RUN_DIR }, CONF_IO_FNOTIFY_ZONES },
 	{ C_USER,                 YP_TSTR,  YP_VNONE },
 	{ C_PIDFILE,              YP_TSTR,  YP_VSTR = { "knot.pid" } },
 	{ C_UDP_WORKERS,          YP_TINT,  YP_VINT = { 1, CONF_MAX_UDP_WORKERS, YP_NIL } },
@@ -249,13 +249,13 @@ static const yp_item_t desc_server[] = {
 	{ C_SOCKET_AFFINITY,      YP_TBOOL, YP_VNONE },
 	{ C_UDP_MAX_PAYLOAD,      YP_TINT,  YP_VINT = { KNOT_EDNS_MIN_DNSSEC_PAYLOAD,
 	                                                KNOT_EDNS_MAX_UDP_PAYLOAD,
-	                                                1232, YP_SSIZE } },
+	                                                1232, YP_SSIZE }, CONF_IO_FNOTIFY_ZONES },
 	{ C_UDP_MAX_PAYLOAD_IPV4, YP_TINT,  YP_VINT = { KNOT_EDNS_MIN_DNSSEC_PAYLOAD,
 	                                                KNOT_EDNS_MAX_UDP_PAYLOAD,
-	                                                1232, YP_SSIZE } },
+	                                                1232, YP_SSIZE }, CONF_IO_FNOTIFY_ZONES },
 	{ C_UDP_MAX_PAYLOAD_IPV6, YP_TINT,  YP_VINT = { KNOT_EDNS_MIN_DNSSEC_PAYLOAD,
 	                                                KNOT_EDNS_MAX_UDP_PAYLOAD,
-	                                                1232, YP_SSIZE } },
+	                                                1232, YP_SSIZE }, CONF_IO_FNOTIFY_ZONES },
 	{ C_CERT_FILE,            YP_TSTR,  YP_VNONE, YP_FNONE },
 	{ C_KEY_FILE,             YP_TSTR,  YP_VNONE, YP_FNONE },
 	{ C_CA_FILE,              YP_TSTR,  YP_VNONE, YP_FMULTI },
@@ -498,7 +498,7 @@ static const yp_item_t desc_external[] = {
 	{ NULL }
 };
 
-#define ZONE_ITEMS(FLAGS) \
+#define ZONE_ITEMS(FLAGS, NOTIFY_FLAGS) \
 	{ C_STORAGE,             YP_TSTR,  YP_VSTR = { STORAGE_DIR }, FLAGS }, \
 	{ C_FILE,                YP_TSTR,  YP_VNONE, FLAGS }, \
 	{ C_ZONE_DB_IN,          YP_TINT,  YP_VINT = { -1, 8, -1 }, FLAGS, { check_db_instance } }, \
@@ -506,7 +506,7 @@ static const yp_item_t desc_external[] = {
 	{ C_MASTER,              YP_TREF,  YP_VREF = { C_RMT, C_RMTS }, YP_FMULTI | CONF_IO_FREF_EMPTY, \
 	                                   { check_ref } }, \
 	{ C_DDNS_MASTER,         YP_TREF,  YP_VREF = { C_RMT }, YP_FNONE, { check_ref_empty } }, \
-	{ C_NOTIFY,              YP_TREF,  YP_VREF = { C_RMT, C_RMTS }, YP_FMULTI | CONF_IO_FREF_EMPTY, \
+	{ C_NOTIFY,              YP_TREF,  YP_VREF = { C_RMT, C_RMTS }, YP_FMULTI | CONF_IO_FREF_EMPTY | NOTIFY_FLAGS, \
 	                                   { check_ref } }, \
 	{ C_NOTIFY_DELAY,        YP_TINT,  YP_VINT  = { 0, UINT32_MAX, 0, YP_STIME } }, \
 	{ C_UPDATE_DELAY,        YP_TINT,  YP_VINT  = { 0, UINT32_MAX, 0, YP_STIME } }, \
@@ -559,7 +559,7 @@ static const yp_item_t desc_template[] = {
 	{ C_ID,                  YP_TSTR,  YP_VNONE, CONF_IO_FREF },
 	{ C_GLOBAL_MODULE,       YP_TDATA, YP_VDATA = { 0, NULL, mod_id_to_bin, mod_id_to_txt },
 	                                   YP_FMULTI | CONF_IO_FRLD_MOD, { check_modref } },
-	ZONE_ITEMS(CONF_IO_FRLD_ZONES | CONF_IO_FTPL)
+	ZONE_ITEMS(CONF_IO_FRLD_ZONES | CONF_IO_FTPL, CONF_IO_FNOTIFY_ZONES)
 	{ NULL }
 };
 
@@ -567,7 +567,7 @@ static const yp_item_t desc_zone[] = {
 	{ C_DOMAIN, YP_TDNAME, YP_VNONE, CONF_IO_FRLD_ZONE },
 	{ C_TPL,    YP_TREF,   YP_VREF = { C_TPL }, CONF_IO_FRLD_ZONE | CONF_IO_FCAT | CONF_IO_FREV,
 	                       { check_ref } },
-	ZONE_ITEMS(CONF_IO_FRLD_ZONE)
+	ZONE_ITEMS(CONF_IO_FRLD_ZONE, CONF_IO_FNOTIFY_ZONE)
 	{ NULL }
 };
 
@@ -581,9 +581,9 @@ const yp_item_t conf_schema[] = {
 	{ C_STATS,    YP_TGRP, YP_VGRP = { desc_stats }, CONF_IO_FRLD_SRV },
 	{ C_DB,       YP_TGRP, YP_VGRP = { desc_database }, CONF_IO_FRLD_SRV, { check_database } },
 	{ C_KEYSTORE, YP_TGRP, YP_VGRP = { desc_keystore }, YP_FMULTI, { check_keystore } },
-	{ C_KEY,      YP_TGRP, YP_VGRP = { desc_key }, YP_FMULTI, { check_key } },
-	{ C_RMT,      YP_TGRP, YP_VGRP = { desc_remote }, YP_FMULTI, { check_remote } },
-	{ C_RMTS,     YP_TGRP, YP_VGRP = { desc_remotes }, YP_FMULTI, { check_remotes } },
+	{ C_KEY,      YP_TGRP, YP_VGRP = { desc_key }, YP_FMULTI | CONF_IO_FNOTIFY_ZONES, { check_key } },
+	{ C_RMT,      YP_TGRP, YP_VGRP = { desc_remote }, YP_FMULTI | CONF_IO_FNOTIFY_ZONES, { check_remote } },
+	{ C_RMTS,     YP_TGRP, YP_VGRP = { desc_remotes }, YP_FMULTI | CONF_IO_FNOTIFY_ZONES, { check_remotes } },
 	{ C_ACL,      YP_TGRP, YP_VGRP = { desc_acl }, YP_FMULTI, { check_acl } },
 	{ C_SBM,      YP_TGRP, YP_VGRP = { desc_submission }, YP_FMULTI },
 	{ C_DNSKEY_SYNC, YP_TGRP, YP_VGRP = { desc_dnskey_sync }, YP_FMULTI, { check_dnskey_sync } },

@@ -46,6 +46,11 @@ inline static struct timespec time_now(void)
 	return time_now_opt(CLOCK_MONOTONIC, 0);
 }
 
+static inline bool time_is_zero(const struct timespec *ts)
+{
+	return ts->tv_sec == 0 && ts->tv_nsec == 0;
+}
+
 /*!
  * \brief Get time elapsed between two events.
  */

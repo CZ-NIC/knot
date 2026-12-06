@@ -112,9 +112,11 @@ typedef struct server {
 
 	/*! \brief Background jobs. */
 	worker_pool_t *workers;
+	worker_pool_t *notify_workers;
 
 	/*! \brief TimerDB syncing thread. */
 	dt_unit_t *timerdb_sync;
+	knot_atomic_bool timerdb_resync; // Compare all snapshots after a DB move or a failed batch.
 
 	/*! \brief Zone DB event loop context. */
 	dt_unit_t *rdb_events;
@@ -131,7 +133,19 @@ typedef struct server {
 
 	/*! \brief Mutex protecting simultaneous access from concurrent CTL threads. */
 	pthread_rwlock_t ctl_lock;   // general protection of many ctl-accessed resources, including zonedb (which is not RCU-protected from ctl!)
-	pthread_mutex_t ctl_lock_ex; // exclusive lock of event/evsched freezing/resuming between main thread (catalog) and ctl (reload et al.)
+	// Acquire in order: exclude worker commands / full reloads, then pin DB membership, then ctl_lock.
+	pthread_rwlock_t ctl_worker_lock; // Preserve exclusion between zone commands waiting for workers.
+	pthread_rwlock_t ctl_reload_lock; // Exclude full reloads, including the worker drain.
+	pthread_rwlock_t ctl_zonedb_lock; // Protect batch membership, not individual slot replacements.
+	pthread_mutex_t ctl_notify_lock;  // A blocking NOTIFY can wait across replacement of its zone.
+	pthread_cond_t ctl_notify_cond;   // Slot release, delivery completion or shutdown.
+	bool ctl_notify_ready;            // Startup completed; protected by ctl_notify_lock.
+	bool ctl_notify_closed;           // Protected by ctl_notify_lock.
+
+	/* Active external validation semaphores, independent of zone DB/control locks. */
+	pthread_mutex_t validation_lock;
+	list_t validations;
+	bool validations_closed;
 
 	/*! \brief Pending changes to catalog member zones, update indication. */
 	catalog_update_t catalog_upd;
@@ -161,6 +175,9 @@ int server_init(server_t *server, int bg_workers);
  * \param server Server structure to be used for operation.
  */
 void server_deinit(server_t *server);
+
+/*! Sync published timers to the selected DB. Caller pins zone_db for the pass. */
+int server_sync_timers(server_t *server);
 
 /*!
  * \brief Starts answering to requests alone
@@ -193,15 +210,19 @@ int server_start(server_t *server, bool answering);
  */
 void server_wait(server_t *server);
 
+/*! Whether reloading the current configuration requires a zone worker drain. */
+bool server_reload_drains_zones(reload_t mode, yp_flag_t flags);
+
 /*!
  * \brief Reload server configuration.
  *
  * \param server  Server instance.
  * \param mode    Reload mode.
+ * \param unlock_drain  Keep control available while a signal or ordinary control worker drains.
  *
  * \return Error code, KNOT_EOK if success.
  */
-int server_reload(server_t *server, reload_t mode);
+int server_reload(server_t *server, reload_t mode, bool unlock_drain);
 
 /*!
  * \brief Requests server to stop.
@@ -209,6 +230,9 @@ int server_reload(server_t *server, reload_t mode);
  * \param server Server structure to be used for operation.
  */
 void server_stop(server_t *server);
+
+/*! Close and wake external validators and blocking NOTIFY waiters before joining control threads. */
+void server_cancel_control_waits(server_t *server);
 
 /*!
  * \brief Server reconfiguration routine.
@@ -222,6 +246,12 @@ void server_stop(server_t *server);
  */
 int server_reconfigure(conf_t *conf, server_t *server);
 
+typedef enum {
+	ZONE_RELOAD_SERIALIZED,    //!< Startup or control reload; keep the caller's locking.
+	ZONE_RELOAD_SIGNAL_ZONES,  //!< SIGUSR1/catalog: take membership and control locks for the swap.
+	ZONE_RELOAD_UNLOCK_FULL,   //!< Release membership and control locks during the drain, then reacquire.
+} zone_reload_lock_t;
+
 /*!
  * \brief Reconfigure zone database.
  *
@@ -229,9 +259,9 @@ int server_reconfigure(conf_t *conf, server_t *server);
  *
  * \param server  Server instance.
  * \param mode    Reload mode.
- * \param ctl_lock   Lock CTL lock.
+ * \param locking   Signal reloads hold ctl_reload_lock throughout.
  */
-void server_update_zones(server_t *server, reload_t mode, bool ctl_lock);
+void server_update_zones(server_t *server, reload_t mode, zone_reload_lock_t locking);
 
 /*!
  * \brief Returns current server certificate public key PIN as base64 string.

@@ -175,10 +175,9 @@ static conn_pool_fd_t pool_pop(conn_pool_t *pool, size_t i)
 	return fd;
 }
 
-conn_pool_fd_t conn_pool_get(conn_pool_t *pool,
-                             const struct sockaddr_storage *src,
-                             const struct sockaddr_storage *dst,
-                             const char *dev)
+static conn_pool_fd_t pool_get(conn_pool_t *pool, const struct sockaddr_storage *src,
+                               const struct sockaddr_storage *dst, const char *dev,
+                               conn_pool_ticket_match_t match, uint64_t auth)
 {
 	if (pool == NULL) {
 		return CONN_POOL_FD_INVALID;
@@ -192,8 +191,9 @@ conn_pool_fd_t conn_pool_get(conn_pool_t *pool,
 		knot_time_t i_expire = pool->conns[i].expire;
 		if (i_expire != 0 &&
 		    sockaddr_cmp(&pool->conns[i].dst, dst, false) == 0 &&
-		    sockaddr_cmp(&pool->conns[i].src, src, true) == 0 &&
-		    strcmp(pool->conns[i].dev, (dev != NULL) ? dev : "") == 0) {
+		    sockaddr_cmp(&pool->conns[i].src, src, match != NULL) == 0 &&
+		    strcmp(pool->conns[i].dev, (dev != NULL) ? dev : "") == 0 &&
+		    (match == NULL || match((const void *)pool->conns[i].fd, auth))) {
 			fd = pool_pop(pool, i);
 
 			// NOTE: here calling invalid_cb() and close_cb() callbacks within locked pool->mutex. Ensure that your routines in those callbacks are in practice instant!
@@ -209,6 +209,20 @@ conn_pool_fd_t conn_pool_get(conn_pool_t *pool,
 	pthread_mutex_unlock(&pool->mutex);
 
 	return fd;
+}
+
+conn_pool_fd_t conn_pool_get(conn_pool_t *pool, const struct sockaddr_storage *src,
+                             const struct sockaddr_storage *dst, const char *dev)
+{
+	return pool_get(pool, src, dst, dev, NULL, 0);
+}
+
+conn_pool_fd_t conn_pool_get_ticket(conn_pool_t *pool, const struct sockaddr_storage *src,
+                                    const struct sockaddr_storage *dst, conn_pool_ticket_match_t match,
+                                    uint64_t auth)
+{
+	assert(match != NULL);
+	return pool_get(pool, src, dst, NULL, match, auth);
 }
 
 static void pool_push(conn_pool_t *pool, size_t i,

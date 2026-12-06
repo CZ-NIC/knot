@@ -120,6 +120,15 @@ int knot_creds_cert(struct knot_creds *creds, struct gnutls_x509_crt_int **cert)
  */
 void knot_creds_free(struct knot_creds *creds);
 
+/*! Take a reference to the currently loaded, immutable client certificate set.
+ *  A snapshot (also NULL) can be retained again; release with knot_creds_free(). */
+struct knot_creds *knot_creds_snapshot(const struct knot_creds *local);
+
+/*! Fingerprint the authentication context of an outgoing TLS or QUIC session. */
+uint64_t knot_creds_peer_key(const struct knot_creds *snapshot,
+                             const char *const names[KNOT_TLS_MAX_PINS],
+                             const uint8_t *const pins[KNOT_TLS_MAX_PINS]);
+
 /*!
  * \brief Initialize GnuTLS session with credentials, ALPN, etc.
  *
@@ -186,7 +195,7 @@ int knot_tls_cert_check(struct gnutls_session_int *session,
  *
  * \param creds   TLS credentials.
  *
- * \return Hash of creds sources.
+ * \return Hash of server credential sources, loaded snapshot material, or peer authentication policy.
  */
 uint64_t knot_creds_hash(struct knot_creds *creds);
 

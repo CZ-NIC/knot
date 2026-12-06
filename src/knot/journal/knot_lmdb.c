@@ -73,6 +73,7 @@ void knot_lmdb_init(knot_lmdb_db_t *db, const char *path, size_t mapsize, unsign
 	db->maxdbs = 2;
 	db->maxreaders = conf_lmdb_readers(conf());
 	db->migration_allowed = true;
+	db->timer_snapshots = TIMER_SNAPSHOTS_ALL;
 }
 
 static int lmdb_stat(const char *lmdb_path, struct stat *st)
@@ -197,9 +198,8 @@ static int lmdb_open(knot_lmdb_db_t *db)
 	return ret;
 }
 
-int knot_lmdb_open(knot_lmdb_db_t *db)
+int knot_lmdb_open_locked(knot_lmdb_db_t *db)
 {
-	pthread_mutex_lock(&db->opening_mutex);
 	int ret = lmdb_open(db);
 	if (ret == KNOT_EMALF && db->migration_allowed) {
 		db->migration_allowed = false;
@@ -208,6 +208,13 @@ int knot_lmdb_open(knot_lmdb_db_t *db)
 			ret = lmdb_open(db);
 		}
 	}
+	return ret;
+}
+
+int knot_lmdb_open(knot_lmdb_db_t *db)
+{
+	pthread_mutex_lock(&db->opening_mutex);
+	int ret = knot_lmdb_open_locked(db);
 	pthread_mutex_unlock(&db->opening_mutex);
 	return ret;
 }

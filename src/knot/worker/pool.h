@@ -6,13 +6,12 @@
 #pragma once
 
 #include <stdbool.h>
+#include <time.h>
 
 #include "knot/worker/queue.h"
 
 struct worker_pool;
 typedef struct worker_pool worker_pool_t;
-
-typedef void(*wait_callback_t)(worker_pool_t *);
 
 /*!
  * \brief Initialize worker pool.
@@ -31,7 +30,7 @@ void worker_pool_destroy(worker_pool_t *pool);
 /*!
  * \brief Start all threads in the worker pool.
  */
-void worker_pool_start(worker_pool_t *pool);
+int worker_pool_start(worker_pool_t *pool);
 
 /*!
  * \brief Stop processing of new tasks, start stopping worker threads when possible.
@@ -58,21 +57,25 @@ void worker_pool_join(worker_pool_t *pool);
  */
 void worker_pool_wait(worker_pool_t *pool);
 
-/*!
- * \brief Wait till the number of pending tasks is zero. Callback emitted on
- *  thread wakeup can be specified.
- */
-void worker_pool_wait_cb(worker_pool_t *pool, wait_callback_t cb);
+/*! Mark work that may need a peer or a control reply before completing. Nestable. */
+void worker_pool_external(worker_pool_t *pool, bool enter);
+
+/*! Drain local work, but stop waiting if work enters an external wait. */
+bool worker_pool_wait_local(worker_pool_t *pool, const struct timespec *deadline);
+
+/*! Wait for an idle pool until an absolute CLOCK_REALTIME deadline (NULL: unlimited). */
+bool worker_pool_wait_until(worker_pool_t *pool, const struct timespec *deadline);
 
 /*!
  * \brief Assign a task to be performed by a worker in the pool.
  */
-void worker_pool_assign(worker_pool_t *pool, struct task *task);
+bool worker_pool_assign(worker_pool_t *pool, struct task *task);
 
 /*!
  * \brief Revert assignment of a specific task to the worker pool.
+ * \return True if the task was still queued and was removed.
  */
-void worker_pool_unassign(worker_pool_t *pool, struct task *task);
+bool worker_pool_unassign(worker_pool_t *pool, struct task *task);
 
 /*!
  * \brief Clear all tasks enqueued in pool processing queue.

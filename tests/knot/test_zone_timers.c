@@ -9,6 +9,7 @@
 #include <tap/basic.h>
 #include <tap/files.h>
 
+#include "knot/server/server.h"
 #include "knot/zone/timers.h"
 #include "libknot/db/db_lmdb.h"
 #include "libknot/dname.h"
@@ -16,6 +17,7 @@
 
 static const zone_timers_t MOCK_TIMERS = {
 	.flags = LAST_SIGNED_SERIAL_FOUND | LAST_SIGNED_SERIAL_VALID | TIMERS_MODIFIED,
+	.xfr_frozen     = true,
 	.last_flush     = 1474559960,
 	.next_refresh   = 1474559961,
 	.last_notified_serial = 123456,
@@ -36,7 +38,7 @@ static bool timers_eq(const zone_timers_t *val, const zone_timers_t *ref)
 	memcpy(&ref_last_master, &ref->last_master, sizeof(ref->last_master));
 
 	return	val->last_flush == ref->last_flush &&
-		val->flags == ref->flags &&
+		val->flags == ref->flags && val->xfr_frozen == ref->xfr_frozen &&
 		val->next_refresh == ref->next_refresh &&
 		(val->last_notified_serial == ref->last_notified_serial || !(val->flags & LAST_NOTIFIED_SERIAL_VALID)) &&
 		val->next_ds_check == ref->next_ds_check &&
@@ -58,6 +60,72 @@ static bool remove_all(const knot_dname_t *zone, void *data)
 	return false;
 }
 
+// Fill the map partway through an ordinary sync, after staging a withdrawal
+// for the first zone. None of that transaction's writes will reach disk.
+static void test_failed_batch(server_t *server, const char *dbid)
+{
+	const size_t count = 10000;
+	struct { zone_t zone; zone_timers_t published; } *items = calloc(count, sizeof(*items));
+	server->zone_db = knot_zonedb_new();
+	if (items == NULL || server->zone_db == NULL) {
+		bail("allocating test zones");
+	}
+	for (size_t i = 0; i < count; i++) {
+		char name[32];
+		snprintf(name, sizeof(name), "z%05zu.example.", i);
+		zone_t *z = &items[i].zone;
+		z->name = knot_dname_from_str_alloc(name);
+		z->started = true;
+		items[i].published = MOCK_TIMERS;
+		z->timers_static = &items[i].published;
+		if (z->name == NULL || pthread_mutex_init(&z->preferred_lock, NULL) != 0 ||
+		    knot_zonedb_insert(server->zone_db, z) != KNOT_EOK) {
+			bail("initializing test zone");
+		}
+	}
+	knot_lmdb_db_t *db = &server->timerdb;
+	const knot_dname_t *first = items[0].zone.name;
+	items[0].published.last_notified_serial = 17; // Valid bit withdrawn.
+	zone_timers_t disk = { .flags = LAST_NOTIFIED_SERIAL_VALID, .last_notified_serial = 17 };
+	is_int(KNOT_EOK, zone_timers_write(db, first, &disk, TIMERS_WRITE_BACKUP), "seed old acknowledgement");
+	ATOMIC_INIT(server->timerdb_resync, false);
+	is_int(KNOT_ESPACE, server_sync_timers(server), "ordinary timer batch ran out of map space");
+	ok(zone_timers_read(db, first, &disk) == KNOT_EOK && zone_timers_serial_notified(&disk, 17),
+	   "aborted batch left the old acknowledgement in the DB");
+	is_int(KNOT_EOK, knot_lmdb_reconfigure(db, dbid, 16 * 1024 * 1024, 0), "enlarge timer map");
+	is_int(KNOT_EOK, server_sync_timers(server), "retry failed batch");
+	ok(zone_timers_read(db, first, &disk) == KNOT_EOK && !zone_timers_serial_notified(&disk, 17),
+	   "retry persisted the earlier withdrawal");
+	// Shutdown merges the pending patch even if this zone never got its load worker.
+	zone_t *unloaded = &items[0].zone;
+	unloaded->started = false;
+	items[0].published.last_flush++;
+	items[0].published.flags |= TIMERS_MODIFIED;
+	zone_timers_t private = items[0].published;
+	private.last_flush++;
+	unloaded->timers = &private;
+	is_int(KNOT_EOK, server_sync_timers(server), "sync dirty published timers during initial validation");
+	ok(zone_timers_read(db, first, &disk) == KNOT_EOK && disk.last_flush == items[0].published.last_flush,
+	   "unstarted zone contributes its published last_flush, not the private value");
+	disk.flags |= LAST_NOTIFIED_SERIAL_VALID;
+	is_int(KNOT_EOK, zone_timers_write(db, first, &disk, TIMERS_WRITE_BACKUP), "seed cold-start ACK");
+	items[0].published = disk;
+	unloaded->notify_ack = (kserial_t){ 17, false };
+	unloaded->notify_ack_pending = true;
+	notify_ledger_apply(unloaded, unloaded->timers_static);
+	unloaded->notify_ack_pending = false;
+	is_int(KNOT_EOK, server_sync_timers(server), "sync merged pre-load ACK without forcing the batch");
+	ok(zone_timers_read(db, first, &disk) == KNOT_EOK && !zone_timers_serial_notified(&disk, 17),
+	   "merged withdrawal survived shutdown before first load");
+	ATOMIC_DEINIT(server->timerdb_resync);
+	knot_zonedb_free(&server->zone_db);
+	for (size_t i = 0; i < count; i++) {
+		pthread_mutex_destroy(&items[i].zone.preferred_lock);
+		free(items[i].zone.name);
+	}
+	free(items);
+}
+
 int main(int argc, char *argv[])
 {
 	plan_lazy();
@@ -72,7 +140,8 @@ int main(int argc, char *argv[])
 	struct zone_timers timers = MOCK_TIMERS, timers2 = { 0 };
 
 	// Create database
-	knot_lmdb_db_t _db = { 0 }, *db = &_db;
+	server_t server = { 0 };
+	knot_lmdb_db_t *db = &server.timerdb;
 	knot_lmdb_init(db, dbid, 1024 * 1024, 0, NULL);
 	int ret = knot_lmdb_open(db);
 	ok(ret == KNOT_EOK && db != NULL, "open timers");
@@ -82,7 +151,7 @@ int main(int argc, char *argv[])
 	is_int(KNOT_ENOENT, ret, "zone_timer_read() nonexistent");
 
 	// Write timers
-	ret = zone_timers_write(db, zone, &timers, false);
+	ret = zone_timers_write(db, zone, &timers, TIMERS_WRITE_DIRTY);
 	is_int(KNOT_EOK, ret, "zone_timers_write()");
 
 	// Read timers
@@ -101,6 +170,15 @@ int main(int argc, char *argv[])
 	is_int(KNOT_EOK, ret, "zone_timers_sweep() all");
 	ret = zone_timers_read(db, zone, &timers2);
 	is_int(KNOT_ENOENT, ret, "zone_timers_read() nonexistent");
+
+	// An empty encoding is a real value, not a missing zone or allocation failure.
+	zone_timers_t empty = { 0 };
+	is_int(KNOT_EOK, zone_timers_write(db, zone, &empty, TIMERS_WRITE_BACKUP), "back up empty timers");
+	empty.control_dirty = true;
+	is_int(KNOT_EOK, zone_timers_write(db, zone, &empty, TIMERS_WRITE_IF_CHANGED), "compare empty timers");
+	ok(zone_timers_read(db, zone, &timers2) == KNOT_EOK && timers_eq(&timers2, &empty), "read empty timers");
+
+	test_failed_batch(&server, dbid);
 
 	// Clean up.
 	knot_lmdb_deinit(db);

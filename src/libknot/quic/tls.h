@@ -46,6 +46,7 @@ typedef struct knot_tls_conn {
 	unsigned fd_clones_count;
 	knot_tls_conn_flag_t flags;
 	uint32_t ticket_lifetime;
+	struct knot_creds *session_creds; // Immutable credentials installed on session.
 } knot_tls_conn_t;
 
 /*!
@@ -98,7 +99,8 @@ bool knot_tls_session_available(knot_tls_conn_t *conn);
 struct knot_tls_session *knot_tls_session_save(knot_tls_conn_t *conn);
 
 /*!
- * \brief Loads data needed for session resumption.
+ * \brief Loads and consumes a session ticket (or just frees it if conn is NULL).
+ *        KNOT_EINVAL indicates an incompatible ticket; the caller still owns it.
  *
  * \param conn     TLS connection.
  * \param session  TLS session context.

@@ -17,7 +17,16 @@ typedef struct {
 } quadrate_t;
 
 knot_dynarray_declare(q, quadrate_t, DYNARRAY_VISIBILITY_STATIC, test_capacity);
+
+static bool fail_alloc;
+static void *test_calloc(size_t count, size_t size)
+{
+	return fail_alloc ? NULL : calloc(count, size);
+}
+
+#define calloc test_calloc
 knot_dynarray_define(q, quadrate_t, DYNARRAY_VISIBILITY_STATIC);
+#undef calloc
 
 static q_dynarray_t q_fill(size_t howmany)
 {
@@ -120,6 +129,16 @@ int main(int argc, char *argv[])
 		int present = (q_dynarray_bsearch(&q, &qu) != NULL ? 1 : 0);
 		ok(present == (i % 2), "presence in sorted array %d", i);
 	}
+	q_dynarray_free(&q);
+
+	// Grow an already heap-backed array, then clean up and reuse it.
+	q = q_fill(2 * test_capacity + 1);
+	fail_alloc = true;
+	ok(q_dynarray_add(&q, &dup_item) == NULL, "growth reports allocation failure");
+	ok(q.size == -1 && q.capacity == -1 && q._arr == NULL, "failed growth releases its storage");
+	fail_alloc = false;
+	q_dynarray_free(&q);
+	ok(q_dynarray_add(&q, &dup_item) != NULL && q.size == 1, "array is reusable after cleanup");
 	q_dynarray_free(&q);
 
 	return 0;

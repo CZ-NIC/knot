@@ -25,6 +25,7 @@ int event_flush(conf_t *conf, zone_t *zone, zone_evflag_t flags);
 int event_backup(conf_t *conf, zone_t *zone, zone_evflag_t flags);
 /*! \brief Sends notify to slaves. */
 int event_notify(conf_t *conf, zone_t *zone, zone_evflag_t flags);
+int event_notify_ack(conf_t *conf, zone_t *zone, zone_evflag_t flags);
 /*! \brief Signs the zone using its DNSSEC keys, perform key rollovers. */
 int event_dnssec(conf_t *conf, zone_t *zone, zone_evflag_t flags);
 /*! \brief NOT A HANDLER, just a helper function to reschedule based on reschedule_t */

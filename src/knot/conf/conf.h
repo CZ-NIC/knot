@@ -26,6 +26,8 @@
 #define CONF_IO_FTPL		YP_FUSR12 /*!< Template item. */
 #define CONF_IO_FCAT		YP_FUSR13 /*!< Catalog-related item. */
 #define CONF_IO_FREV		YP_FUSR14 /*!< Reverse/include item. */
+#define CONF_IO_FNOTIFY_ZONE	YP_FUSR15 /*!< A zone's notify policy can change. */
+#define CONF_IO_FNOTIFY_ZONES	YP_FUSR16 /*!< A shared setting can change zones' notify policies. */
 #define CONF_IO_FRLD_ALL	(CONF_IO_FRLD_SRV | CONF_IO_FRLD_LOG | \
 				 CONF_IO_FRLD_MOD | CONF_IO_FRLD_ZONES)
 
@@ -47,6 +49,7 @@ typedef struct {
 	bool no_edns;
 	/*! Suppress sending NOTIFY after zone transfer from this master. */
 	bool block_notify_after_xfr;
+	int lookup_error; //!< First read failure, excluding absent optional settings.
 	/*! TSIG key. */
 	knot_tsig_key_t key;
 	/*! Remote certificate permittable hostnames. */
@@ -67,6 +70,11 @@ typedef struct {
 	/*! Iterator return code. */
 	int code;
 } conf_iter_t;
+
+static inline bool conf_val_absent(int code)
+{
+	return code == KNOT_ENOENT || code == KNOT_YP_EINVAL_ID;
+}
 
 /*! Configuration iterator over mixed references (e.g. remote and remotes). */
 typedef struct {
@@ -235,6 +243,9 @@ static inline conf_val_t conf_zone_get(
 {
 	return conf_zone_get_txn(conf, &conf->read_txn, key1_name, dname);
 }
+
+/*! Look up an explicit or catalog member zone. Returns KNOT_ENOENT if absent. */
+int conf_zone_lookup(conf_t *conf, const knot_dname_t *name);
 
 /*!
  * Gets the configuration item value of the default template.
@@ -974,6 +985,14 @@ static inline int conf_user(
 {
 	return conf_user_txn(conf, &conf->read_txn, uid, gid);
 }
+
+/*! Advance to the next source of this family, keeping the last match when exhausted. */
+void conf_remote_next_via(conf_val_t *via, sa_family_t family, const char *rundir,
+                          struct sockaddr_storage *addr, const char **dev, conf_val_t *selected);
+
+/*! Read common remote settings and initialize the destination and source address cursors. */
+conf_remote_t conf_remote_init_txn(conf_t *conf, knot_db_txn_t *txn, conf_val_t *id,
+                                   conf_val_t *addrs, conf_val_t *via);
 
 /*!
  * Gets the remote parameters for the given identifier.

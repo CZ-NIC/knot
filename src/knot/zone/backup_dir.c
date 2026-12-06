@@ -319,7 +319,7 @@ int backupdir_deinit(zone_backup_ctx_t *ctx)
 {
 	int ret = KNOT_EOK;
 
-	if (!ctx->restore_mode && !ctx->failed) {
+	if (!ctx->restore_mode && !ctx->failed && !ctx->zone_skipped) {
 		// Create the label file first.
 		ret = make_label_file(ctx);
 		if (ret == KNOT_EOK) {

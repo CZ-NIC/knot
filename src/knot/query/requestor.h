@@ -33,6 +33,7 @@ typedef enum {
 	KNOT_REQUESTOR_QUIC   = 1 << 2, /*!< QUIC used indication (RO). */
 	KNOT_REQUESTOR_TLS    = 1 << 3, /*!< DoT used indication (RO). */
 	KNOT_REQUESTOR_IOFAIL = 1 << 4, /*!< Encountered error sending/recving data. */
+	KNOT_REQUESTOR_ATTEMPTED = 1 << 5, /*!< Sent bytes or encountered a destination failure, not a local setup/write error (RO). */
 } knot_requestor_flag_t;
 
 /*! \brief Requestor structure.
@@ -56,6 +57,7 @@ typedef struct knot_request {
 		knot_tls_req_ctx_t tls_req_ctx;
 	};
 	knot_request_flag_t flags;
+	bool attempted; /*!< A transport attempt for the current query, including a QUIC Initial. */
 	struct sockaddr_storage remote, source;
 	const char *source_dev;
 	knot_pkt_t *query;

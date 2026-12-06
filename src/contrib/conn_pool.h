@@ -17,6 +17,7 @@ extern const conn_pool_fd_t CONN_POOL_FD_INVALID;
 
 typedef void (*conn_pool_close_cb_t)(conn_pool_fd_t fd);
 typedef bool (*conn_pool_invalid_cb_t)(conn_pool_fd_t fd);
+typedef bool (*conn_pool_ticket_match_t)(const void *ticket, uint64_t auth);
 
 typedef struct {
 	struct sockaddr_storage src;
@@ -95,6 +96,11 @@ conn_pool_fd_t conn_pool_get(conn_pool_t *pool,
                              const struct sockaddr_storage *src,
                              const struct sockaddr_storage *dst,
                              const char *dev);
+
+/*! Find a compatible session ticket, ignoring the client's ephemeral port. */
+conn_pool_fd_t conn_pool_get_ticket(conn_pool_t *pool, const struct sockaddr_storage *src,
+                                    const struct sockaddr_storage *dst, conn_pool_ticket_match_t match,
+                                    uint64_t auth);
 
 /*!
  * \brief Put an open connection to the pool, possibly displacing the oldest one there.

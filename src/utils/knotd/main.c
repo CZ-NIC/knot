@@ -179,6 +179,16 @@ static void walk_zonedb(server_t *server, bool *out_start, bool *out_load,
 	*out_load = load;
 }
 
+static void process_zone_reload(server_t *server)
+{
+	if (signals_req_zones_reload && !signals_req_stop && pthread_rwlock_trywrlock(&server->ctl_reload_lock) == 0) {
+		signals_req_zones_reload = false;
+		reload_t mode = ATOMIC_XCHG(server->catalog_upd_signal, false) ? RELOAD_CATALOG : RELOAD_FULL;
+		server_update_zones(server, mode, ZONE_RELOAD_SIGNAL_ZONES);
+		pthread_rwlock_unlock(&server->ctl_reload_lock);
+	}
+}
+
 static int check_loaded(server_t *server, bool async, startup_data_t *startup_data)
 {
 	/*
@@ -215,6 +225,14 @@ static int check_loaded(server_t *server, bool async, startup_data_t *startup_da
 		return KNOT_EOK;
 	}
 	if (!started) {
+		// Initial catalog interpretation queues membership before publishing
+		// its contents. A successful walk of the old DB isn't readiness:
+		// install the members and check their first loads on the next walk.
+		if (!async && ATOMIC_GET(server->catalog_upd_signal)) {
+			process_zone_reload(server);
+			startup_data->loop_wait = LOOP_WAIT_MIN;
+			return KNOT_EOK;
+		}
 		started_time = now_ms;
 		if (!async) {
 			int ret = server_start_answering(server);
@@ -344,27 +362,25 @@ static int event_loop(server_t *server, const char *socket, bool daemonize,
 
 	/* Run interrupt processing loop. */
 	for (;;) {
-		if (signals_req_reload && !signals_req_stop) {
-			signals_req_reload = false;
-			pthread_rwlock_wrlock(&server->ctl_lock);
-			server_reload(server, RELOAD_FULL);
-			pthread_rwlock_unlock(&server->ctl_lock);
+		// During synchronous startup install required catalog members, but
+		// defer ordinary signal-driven reloads, which could drain a validator.
+		bool answering = server->state & ServerAnswering;
+		if (answering && signals_req_reload && !signals_req_stop && pthread_rwlock_trywrlock(&server->ctl_reload_lock) == 0) {
+			if (pthread_rwlock_trywrlock(&server->ctl_zonedb_lock) == 0) {
+				if (pthread_rwlock_trywrlock(&server->ctl_lock) == 0) {
+					signals_req_reload = false;
+					server_reload(server, RELOAD_FULL, true);
+					pthread_rwlock_unlock(&server->ctl_lock);
+				}
+				pthread_rwlock_unlock(&server->ctl_zonedb_lock);
+			}
+			pthread_rwlock_unlock(&server->ctl_reload_lock);
 		}
-		if (signals_req_zones_reload && !signals_req_stop) {
-			signals_req_zones_reload = false;
-			reload_t mode = ATOMIC_GET(server->catalog_upd_signal) ?
-			                RELOAD_CATALOG : RELOAD_FULL;
-			ATOMIC_SET(server->catalog_upd_signal, false);
-			pthread_mutex_lock(&server->ctl_lock_ex);
-			server_update_zones(server, mode, true);
-			pthread_mutex_unlock(&server->ctl_lock_ex);
+		if (answering) {
+			process_zone_reload(server);
 		}
 		if (signals_req_stop) {
 			break;
-		}
-
-		if (signals_req_reload || signals_req_zones_reload) {
-			continue;
 		}
 
 		ret = check_loaded(server, async, &startup_data);
@@ -373,7 +389,7 @@ static int event_loop(server_t *server, const char *socket, bool daemonize,
 		}
 
 		/* Wait for signals to arrive. */
-		knot_millis_sleep(startup_data.loop_wait);
+		knot_millis_sleep(signals_req_reload || signals_req_zones_reload ? LOOP_WAIT_MIN : startup_data.loop_wait);
 	}
 
 	if (conf()->cache.srv_dbus_event & DBUS_EVENT_RUNNING) {
@@ -381,6 +397,7 @@ static int event_loop(server_t *server, const char *socket, bool daemonize,
 	}
 
 done:
+	server_cancel_control_waits(server);
 	ctl_socket_thr_end(&sctx);
 	deinit_ctls(ctls, sock_count);
 	return ret;
@@ -660,7 +677,7 @@ int main(int argc, char **argv)
 
 	/* Populate zone database. */
 	log_info("loading %zu zones", conf_id_count(conf(), C_ZONE));
-	server_update_zones(&server, RELOAD_FULL, false);
+	server_update_zones(&server, RELOAD_FULL, ZONE_RELOAD_SERIALIZED);
 
 	/* Check number of loaded zones. */
 	if (knot_zonedb_size(server.zone_db) == 0) {

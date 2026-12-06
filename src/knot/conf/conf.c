@@ -204,13 +204,14 @@ conf_val_t conf_zone_get_txn(
 	default:
 		CONF_LOG_ZONE(LOG_ERR, dname, "failed to read '%s/%s' (%s)",
 		              &C_ZONE[1], &key1_name[1], knot_strerror(val.code));
-		// FALLTHROUGH
+		return val;
 	case KNOT_YP_EINVAL_ID:
 	case KNOT_ENOENT:
 		break;
 	}
 
-	// Check if a template is available.
+	// Keep the requested item's schema even if resolving its template fails.
+	const yp_item_t *item = val.item;
 	conf_db_get(conf, txn, C_ZONE, C_TPL, dname, dname_size, &val);
 	switch (val.code) {
 	case KNOT_EOK:
@@ -221,7 +222,8 @@ conf_val_t conf_zone_get_txn(
 	default:
 		CONF_LOG_ZONE(LOG_ERR, dname, "failed to read '%s/%s' (%s)",
 		              &C_ZONE[1], &C_TPL[1], knot_strerror(val.code));
-		// FALLTHROUGH
+		return (conf_val_t){ .item = item, .code = val.code };
+	case KNOT_YP_EINVAL_ITEM: // Optional zone.template isn't part of a reduced schema.
 	case KNOT_ENOENT:
 	case KNOT_YP_EINVAL_ID:
 		break;
@@ -254,7 +256,12 @@ conf_val_t conf_zone_get_txn(
 				              "orphaned catalog database record (%s)",
 				              knot_strerror(val.code));
 				free(tofree);
+				if (!conf_val_absent(val.code)) {
+					return (conf_val_t){ .item = item, .code = val.code };
+				}
 			}
+		} else if (ret != KNOT_ENOENT) {
+			return (conf_val_t){ .item = item, .code = ret };
 		}
 	}
 
@@ -275,6 +282,23 @@ got_template:
 	}
 
 	return val;
+}
+
+int conf_zone_lookup(conf_t *conf, const knot_dname_t *name)
+{
+	int ret = conf_db_get(conf, &conf->read_txn, C_ZONE, NULL, name, knot_dname_size(name), NULL);
+	if (ret != KNOT_YP_EINVAL_ID && ret != KNOT_ENOENT) {
+		return ret;
+	}
+	if (conf->catalog == NULL) {
+		return KNOT_ENOENT;
+	}
+	const knot_dname_t *catz;
+	const char *group;
+	void *tofree;
+	ret = catalog_get_catz(conf->catalog, name, &catz, &group, &tofree);
+	free(tofree);
+	return ret;
 }
 
 conf_val_t conf_default_get_txn(
@@ -579,6 +603,8 @@ void conf_mix_iter_init(
 		conf_val(&iter->sub_id);
 		iter->id = &iter->sub_id;
 		iter->nested = true;
+	} else if (!conf_val_absent(iter->sub_id.code)) {
+		iter->id = &iter->sub_id; // A failed group lookup isn't a direct remote.
 	}
 }
 
@@ -608,7 +634,7 @@ void conf_mix_iter_next(
 		iter->id = &iter->sub_id;
 		iter->nested = true;
 	} else {
-		iter->id = iter->mix_id;
+		iter->id = conf_val_absent(iter->sub_id.code) ? iter->mix_id : &iter->sub_id;
 		iter->nested = false;
 	}
 }
@@ -779,7 +805,7 @@ struct sockaddr_storage conf_addr_alt(
 			if (val->data[1] != '/' && sock_base_dir != NULL) {
 				char *tmp = sprintf_alloc("%s/%s", sock_base_dir,
 				                          val->data + 1);
-				val->code = sockaddr_set(&out, AF_UNIX, tmp, 0);
+				val->code = tmp != NULL ? sockaddr_set(&out, AF_UNIX, tmp, 0) : KNOT_ENOMEM;
 				free(tmp);
 			}
 		} else if (no_port) {
@@ -1418,11 +1444,36 @@ int conf_user_txn(
 	}
 }
 
-conf_remote_t conf_remote_txn(
-	conf_t *conf,
-	knot_db_txn_t *txn,
-	conf_val_t *id,
-	size_t index)
+void conf_remote_next_via(conf_val_t *via, sa_family_t family, const char *rundir,
+                          struct sockaddr_storage *addr, const char **dev, conf_val_t *selected)
+{
+	while (via->code == KNOT_EOK) {
+		conf_val(via);
+		conf_val_t value = *via;
+		conf_val_next(via);
+		const char *next_dev = NULL;
+		struct sockaddr_storage next = conf_addr(&value, rundir, &next_dev);
+		if (next.ss_family == family) {
+			*addr = next;
+			*dev = next_dev;
+			if (selected != NULL) {
+				*selected = value;
+			}
+			return;
+		}
+	}
+}
+
+static conf_val_t remote_val(conf_remote_t *remote, conf_val_t val)
+{
+	if (remote->lookup_error == KNOT_EOK && val.code != KNOT_EOK && !conf_val_absent(val.code)) {
+		remote->lookup_error = val.code;
+	}
+	return val;
+}
+
+conf_remote_t conf_remote_init_txn(conf_t *conf, knot_db_txn_t *txn, conf_val_t *id,
+                                   conf_val_t *addrs, conf_val_t *via)
 {
 	assert(id != NULL && id->item != NULL);
 	assert(id->item->type == YP_TSTR ||
@@ -1431,73 +1482,37 @@ conf_remote_t conf_remote_txn(
 
 	conf_remote_t out = { { AF_UNSPEC } };
 
-	conf_val_t val = conf_id_get_txn(conf, txn, C_RMT, C_QUIC, id);
+	conf_val_t val = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_QUIC, id));
 	out.quic = conf_bool(&val);
-	val = conf_id_get_txn(conf, txn, C_RMT, C_TLS, id);
+	val = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_TLS, id));
 	out.tls = conf_bool(&val);
-	val = conf_id_get_txn(conf, txn, C_RMT, C_NO_EDNS, id);
+	val = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_NO_EDNS, id));
 	out.no_edns = conf_bool(&val);
-	val = conf_id_get_txn(conf, txn, C_RMT, C_BLOCK_NOTIFY_XFR, id);
+	val = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_BLOCK_NOTIFY_XFR, id));
 	out.block_notify_after_xfr = conf_bool(&val);
 
-	conf_val_t rundir_val = conf_get_txn(conf, txn, C_SRV, C_RUNDIR);
-	char *rundir = conf_abs_path(&rundir_val, NULL);
-
-	// Get indexed remote address.
-	uint16_t addr_skipped[1 + AF_INET6] = { 0 };
-	val = conf_id_get_txn(conf, txn, C_RMT, C_ADDR, id);
-	for (size_t i = 0; val.code == KNOT_EOK && i < index; i++) {
-		if (i == 0) {
-			conf_val(&val);
-		}
-
-		struct sockaddr_storage addr = conf_addr(&val, rundir, NULL);
-		assert(addr.ss_family <= AF_INET6);
-		addr_skipped[addr.ss_family]++;
-
-		conf_val_next(&val);
-	}
-	// Index overflow causes empty socket.
-	out.addr = conf_addr_alt(&val, rundir, NULL, out.quic || out.tls);
-
-	// Get outgoing address if family matches (optional).
-	uint16_t via_pos = 0;
-	val = conf_id_get_txn(conf, txn, C_RMT, C_VIA, id);
-	while (val.code == KNOT_EOK) {
-		struct sockaddr_storage via = conf_addr(&val, rundir, NULL);
-		if (via.ss_family == out.addr.ss_family) {
-			out.via_dev = NULL;
-			out.via = conf_addr(&val, rundir, &out.via_dev); // Use this candidate.
-			if (addr_skipped[out.addr.ss_family] <= via_pos++) {
-				break;
-			}
-		}
-		conf_val_next(&val);
-	}
-
-	free(rundir);
+	*addrs = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_ADDR, id));
+	*via = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_VIA, id));
 
 	// Get TSIG key (optional).
-	conf_val_t key_id = conf_id_get_txn(conf, txn, C_RMT, C_KEY, id);
+	conf_val_t key_id = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_KEY, id));
 	if (key_id.code == KNOT_EOK) {
 		out.key.name = (knot_dname_t *)conf_dname(&key_id);
 
-		val = conf_id_get_txn(conf, txn, C_KEY, C_ALG, &key_id);
+		val = remote_val(&out, conf_id_get_txn(conf, txn, C_KEY, C_ALG, &key_id));
 		out.key.algorithm = conf_opt(&val);
 
-		val = conf_id_get_txn(conf, txn, C_KEY, C_SECRET, &key_id);
+		val = remote_val(&out, conf_id_get_txn(conf, txn, C_KEY, C_SECRET, &key_id));
 		out.key.secret.data = (uint8_t *)conf_bin(&val, &out.key.secret.size);
 	}
 
-	memset(out.hostnames, 0, sizeof(out.hostnames));
-	val = conf_id_get_txn(conf, txn, C_RMT, C_CERT_HOSTNAME, id);
+	val = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_CERT_HOSTNAME, id));
 	for (size_t i = 0; val.code == KNOT_EOK; i++) {
 		out.hostnames[i] = conf_str(&val);
 		conf_val_next(&val);
 	}
 
-	memset(out.pins, 0, sizeof(out.pins));
-	val = conf_id_get_txn(conf, txn, C_RMT, C_CERT_KEY, id);
+	val = remote_val(&out, conf_id_get_txn(conf, txn, C_RMT, C_CERT_KEY, id));
 	for (size_t i = 0; val.code == KNOT_EOK; i++) {
 		size_t len;
 		out.pins[i] = (uint8_t *)conf_bin(&val, &len);
@@ -1505,6 +1520,28 @@ conf_remote_t conf_remote_txn(
 		conf_val_next(&val);
 	}
 
+	return out;
+}
+
+conf_remote_t conf_remote_txn(conf_t *conf, knot_db_txn_t *txn, conf_val_t *id, size_t index)
+{
+	conf_val_t dst, via;
+	conf_remote_t out = conf_remote_init_txn(conf, txn, id, &dst, &via);
+	conf_val_t val = conf_get_txn(conf, txn, C_SRV, C_RUNDIR);
+	char *rundir = conf_abs_path(&val, NULL);
+
+	uint16_t skipped[1 + AF_INET6] = { 0 };
+	for (size_t i = 0; dst.code == KNOT_EOK && i < index; i++) {
+		struct sockaddr_storage addr = conf_addr(&dst, rundir, NULL);
+		assert(addr.ss_family <= AF_INET6);
+		skipped[addr.ss_family]++;
+		conf_val_next(&dst);
+	}
+	out.addr = conf_addr_alt(&dst, rundir, NULL, out.quic || out.tls);
+	for (size_t i = 0; via.code == KNOT_EOK && i <= skipped[out.addr.ss_family]; i++) {
+		conf_remote_next_via(&via, out.addr.ss_family, rundir, &out.via, &out.via_dev, NULL);
+	}
+	free(rundir);
 	return out;
 }
 

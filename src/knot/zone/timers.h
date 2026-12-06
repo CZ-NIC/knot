@@ -17,13 +17,14 @@
 #define LAST_SIGNED_SERIAL_VALID   (1 << 2)
 #define LAST_NOTIFIED_SERIAL_VALID (1 << 3)
 #define LAST_REFRESH_OK            (1 << 4)
-#define LAST_XFROUT_FROZEN         (1 << 5)
 
 /*!
  * \brief Persistent zone timers.
  */
 struct zone_timers {
 	uint32_t flags;                //!< Various flags.
+	bool xfr_frozen;               //!< Outgoing AXFR/IXFR disabled. Published independently by control.
+	bool control_dirty;            //!< Published XFR or NOTIFY change, eligible for sync even before first load.
 	time_t last_flush;             //!< Last zone file synchronization.
 	time_t next_refresh;           //!< Next zone refresh attempt.
 	uint32_t last_signed_serial;   //!< SOA serial of last signed zone version.
@@ -37,6 +38,11 @@ struct zone_timers {
 };
 
 typedef struct zone_timers zone_timers_t;
+
+static inline bool zone_timers_dirty(const zone_timers_t *timers)
+{
+	return timers->control_dirty || (timers->flags & TIMERS_MODIFIED);
+}
 
 /*!
  * \brief From zonedb.h
@@ -56,28 +62,38 @@ typedef struct knot_zonedb knot_zonedb_t;
 int zone_timers_read(knot_lmdb_db_t *db, const knot_dname_t *zone,
                      zone_timers_t *timers);
 
+typedef enum {
+	TIMERS_WRITE_DIRTY,      //!< Write modified timers to the server database.
+	TIMERS_WRITE_IF_CHANGED, //!< As above, but don't commit an identical record.
+	TIMERS_WRITE_BACKUP,     //!< Always write; leave the server's dirty flag alone.
+} zone_timers_write_mode_t;
+
 /*!
  * \brief Write timers for one zone.
  *
  * \param db                   Timer database.
  * \param zone                 Zone name.
  * \param timers               Loaded timers
- * \param not_server_timerdb   The write happens elsewhere than the server's persistent timer database (e.g. a backup).
+ * \param mode                 Write policy.
  *
  * \return KNOT_E*
  */
 int zone_timers_write(knot_lmdb_db_t *db, const knot_dname_t *zone,
-                      zone_timers_t *timers, bool not_server_timerdb);
+                      zone_timers_t *timers, zone_timers_write_mode_t mode);
 
 /*!
  * \brief Write timers for all zones.
  *
  * \param db      Timer database.
  * \param zonedb  Zones database.
+ * \param force   Compare even clean published timers (required after a DB move or batch error).
  *
  * \return KNOT_E*
  */
-int zone_timers_write_all(knot_lmdb_db_t *db, knot_zonedb_t *zonedb);
+int zone_timers_write_all(knot_lmdb_db_t *db, knot_zonedb_t *zonedb, bool force);
+
+/*! Select which live snapshots may be written during a timer DB move. */
+void zone_timers_set_snapshot_mode(knot_lmdb_db_t *db, timer_snapshot_mode_t mode);
 
 /*!
  * \brief Selectively delete zones from the database.

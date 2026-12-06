@@ -4,13 +4,14 @@
  */
 
 #include <signal.h>
+#include <stdbool.h>
 #include <stdlib.h>
 
 #include "knot/server/signals.h"
 
-volatile bool signals_req_stop = false;
-volatile bool signals_req_reload = false;
-volatile bool signals_req_zones_reload = false;
+volatile sig_atomic_t signals_req_stop = false;
+volatile sig_atomic_t signals_req_reload = false;
+volatile sig_atomic_t signals_req_zones_reload = false;
 
 struct signal {
 	int signum;

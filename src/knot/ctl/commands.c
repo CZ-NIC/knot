@@ -111,23 +111,40 @@ static bool eval_backup_filters(ctl_args_t *args, knot_backup_params_t *filters,
 	return ret;
 }
 
-static int schedule_trigger(zone_t *zone, ctl_args_t *args, zone_event_type_t event,
-                            zone_evflag_t flags)
+static int schedule_event(zone_t *zone, ctl_args_t *args, zone_event_type_t event,
+                          zone_evflag_t flags)
 {
 	int ret = KNOT_EOK;
 
 	if (ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING)) {
-		if (!allow_blocking_while_ctl_txn(event) &&
-		    zone->control_update != NULL) {
-			return KNOT_TXN_EEXISTS;
-		}
-
-		ret = zone_events_schedule_blocking(zone, event, flags, &args->timeout);
+		ret = zone_events_schedule_blocking(zone, event, flags, &args->timeout,
+		                                    args->exclusive_event ? &args->ctl_locked : NULL);
 	} else {
-		zone_events_schedule_now_flags(zone, event, flags);
+		// Replacement replans loading and signing, not the user's request
+		// to reload the file, discard signatures, or roll a specific key.
+		bool allow_replacement = event != ZONE_EVENT_LOAD && event != ZONE_EVENT_DNSSEC &&
+		                         event != ZONE_EVENT_VALIDATE;
+		if (event == ZONE_EVENT_REFRESH || event == ZONE_EVENT_FLUSH || event == ZONE_EVENT_NOTIFY ||
+		    event == ZONE_EVENT_UFREEZE || event == ZONE_EVENT_UTHAW) {
+			// These requests follow a configured zone, not one being removed.
+			// SIGHUP has published the new config; catalog changes, however,
+			// aren't committed until after the workers have drained.
+			allow_replacement = conf_rawid_exists(conf(), C_ZONE, zone->name, knot_dname_size(zone->name));
+		}
+		ret = zone_events_schedule_flags(zone, event, time(NULL), flags, allow_replacement);
 	}
 
 	return ret;
+}
+
+static int schedule_trigger(zone_t *zone, ctl_args_t *args, zone_event_type_t event,
+                            zone_evflag_t flags)
+{
+	if (ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING) &&
+	    !allow_blocking_while_ctl_txn(event) && ATOMIC_GET(zone->control_state) != ZONE_CONTROL_NONE) {
+		return KNOT_TXN_EEXISTS;
+	}
+	return schedule_event(zone, args, event, flags);
 }
 
 static void ctl_log_conf_data(knot_ctl_data_t *data)
@@ -166,37 +183,91 @@ void ctl_send_error(ctl_args_t *args, const char *msg)
 	}
 }
 
-static int get_zone(ctl_args_t *args, zone_t **zone)
+static int zone_flush_outdir(zone_t *zone, ctl_args_t *args);
+
+static bool zone_read_only(const ctl_args_t *args, int (*fcn)(zone_t *, ctl_args_t *))
 {
-	const char *name = args->data[KNOT_CTL_IDX_ZONE];
-	assert(name != NULL);
-
-	knot_dname_storage_t buff;
-	knot_dname_t *dname = knot_dname_from_str(buff, name, sizeof(buff));
-	if (dname == NULL) {
-		return KNOT_EINVAL;
-	}
-	knot_dname_to_lower(dname);
-
-	*zone = knot_zonedb_find(args->server->zone_db, dname);
-	if (*zone == NULL) {
-		return KNOT_ENOZONE;
-	}
-
-	return KNOT_EOK;
+	ctl_cmd_t cmd = args->cmd;
+	return cmd == CTL_ZONE_STATUS || cmd == CTL_ZONE_READ || cmd == CTL_ZONE_STATS ||
+	       cmd == CTL_ZONE_GET || cmd == CTL_ZONE_DIFF || fcn == zone_flush_outdir ||
+	       (cmd == CTL_ZONE_SERIAL_SET && args->data[KNOT_CTL_IDX_DATA] == NULL);
 }
 
-static int zones_apply(ctl_args_t *args, int (*fcn)(zone_t *, ctl_args_t *))
+static bool blocking_notify(const ctl_args_t *args)
+{
+	return args->cmd == CTL_ZONE_NOTIFY && args->zone_wait;
+}
+
+static int ctl_rwlock(pthread_rwlock_t *lock, bool write, const struct timespec *ts);
+
+static bool ctl_lock_command(ctl_args_t *args, bool write, const struct timespec *timeout)
+{
+	if (!args->ctl_locked) {
+		args->ctl_locked = ctl_rwlock(&args->server->ctl_lock, write, timeout) == 0;
+	}
+	return args->ctl_locked;
+}
+
+static void ctl_unlock_command(ctl_args_t *args)
+{
+	if (args->ctl_locked) {
+		pthread_rwlock_unlock(&args->server->ctl_lock);
+		args->ctl_locked = false;
+	}
+}
+
+static int zone_apply(zone_t **slot, ctl_args_t *args, int (*fcn)(zone_t *, ctl_args_t *))
+{
+	if (blocking_notify(args)) {
+		return zone_events_notify_blocking(args->server, slot, &args->timeout);
+	}
+	// A previous event released the lock. Only another target needs it back.
+	if (!ctl_lock_command(args, args->exclusive_event, &args->timeout)) {
+		if (args->backup_ctx != NULL) {
+			args->backup_ctx->zone_skipped = true;
+		}
+		return KNOT_EBUSY;
+	}
+	zone_t *zone = *slot;
+	if (zone->ctl_reloading && !zone_read_only(args, fcn) &&
+	    !((args->cmd == CTL_ZONE_COMMIT || args->cmd == CTL_ZONE_ABORT) &&
+	      ATOMIC_GET(zone->control_state) == ZONE_CONTROL_EXTERNAL)) {
+		return args->cmd == CTL_ZONE_BEGIN ? KNOT_ETRYAGAIN : KNOT_EBUSY;
+	}
+	if (!args->zone_wait) {
+		return fcn(zone, args);
+	}
+
+	// The reload lock keeps the zone DB in place. Pin just this zone for the
+	// callback so a forced reload can replace another one while it waits.
+	zone_events_t *events = &zone->events;
+	pthread_mutex_lock(&events->mx);
+	events->ctl_waiters++;
+	pthread_mutex_unlock(&events->mx);
+	ctl_unlock_command(args);
+
+	int ret = fcn(zone, args);
+
+	pthread_mutex_lock(&events->mx);
+	if (--events->ctl_waiters == 0 && events->run_end != NULL) {
+		pthread_cond_signal(events->run_end);
+	}
+	pthread_mutex_unlock(&events->mx);
+	return ret;
+}
+
+// Apply one control data unit to its named zone or to all configured zones.
+static void zones_apply_one(ctl_args_t *args, const knot_dname_t *name, int (*fcn)(zone_t *, ctl_args_t *))
 {
 	int ret = KNOT_EOK;
 
 	// Process all configured zones if none is specified.
-	if (args->data[KNOT_CTL_IDX_ZONE] == NULL) {
+	if (name == NULL) {
 		bool failed = false;
 		knot_zonedb_iter_t *it = knot_zonedb_iter_begin(args->server->zone_db);
 		while (!knot_zonedb_iter_finished(it)) {
 			args->suppress = false;
-			ret = fcn((zone_t *)knot_zonedb_iter_val(it), args);
+			ret = zone_apply((zone_t **)trie_it_val(it), args, fcn);
 			if (ret != KNOT_EOK && !args->suppress) {
 				failed = true;
 			}
@@ -210,36 +281,33 @@ static int zones_apply(ctl_args_t *args, int (*fcn)(zone_t *, ctl_args_t *))
 			ctl_send_error(args, knot_strerror(ret));
 		}
 
-		return KNOT_EOK;
+		return;
 	}
 
-	while (true) {
-		zone_t *zone;
-		ret = get_zone(args, &zone);
-		if (ret == KNOT_EOK) {
-			ret = fcn(zone, args);
-		}
-		if (ret != KNOT_EOK && ret != KNOT_EPARSEFAIL) {
-			log_ctl_zone_str_error(args->data[KNOT_CTL_IDX_ZONE],
-			                       "control, error (%s)", knot_strerror(ret));
-			ctl_send_error(args, knot_strerror(ret));
-		}
-
-		// Get next zone name.
-		ret = knot_ctl_receive(args->ctl, &args->type, &args->data);
-		if (ret != KNOT_EOK || args->type != KNOT_CTL_TYPE_DATA || args->data[KNOT_CTL_IDX_ZONE] == NULL) {
-			break;
-		}
-		strtolower((char *)args->data[KNOT_CTL_IDX_ZONE]);
-
-		// Log the other zones the same way as the first one from process.c.
-		log_ctl_zone_str_info(args->data[KNOT_CTL_IDX_ZONE],
-		                      "control, received command '%s'",
-		                      args->data[KNOT_CTL_IDX_CMD]);
+	zone_t **slot = knot_zonedb_find_ptr(args->server->zone_db, name);
+	ret = (slot == NULL) ? KNOT_ENOZONE : zone_apply(slot, args, fcn);
+	if (ret != KNOT_EOK && ret != KNOT_EPARSEFAIL) {
+		log_ctl_zone_str_error(args->data[KNOT_CTL_IDX_ZONE],
+		                       "control, error (%s)", knot_strerror(ret));
+		ctl_send_error(args, knot_strerror(ret));
 	}
-
-	return ret;
 }
+
+static bool next_zone(ctl_args_t *args, int *ret)
+{
+	*ret = knot_ctl_receive(args->ctl, &args->type, &args->data);
+	if (*ret != KNOT_EOK || args->type != KNOT_CTL_TYPE_DATA || args->data[KNOT_CTL_IDX_ZONE] == NULL) {
+		return false;
+	}
+	strtolower((char *)args->data[KNOT_CTL_IDX_ZONE]);
+
+	// Log the other zones the same way as the first one from process.c.
+	log_ctl_zone_str_info(args->data[KNOT_CTL_IDX_ZONE], "control, received command '%s'",
+	                      args->data[KNOT_CTL_IDX_CMD]);
+	return true;
+}
+
+static int zones_apply(ctl_args_t *args, int (*fcn)(zone_t *, ctl_args_t *));
 
 static int zone_status(zone_t *zone, ctl_args_t *args)
 {
@@ -341,12 +409,12 @@ static int zone_status(zone_t *zone, ctl_args_t *args)
 
 	if (MATCH_OR_FILTER(args, CTL_FILTER_STATUS_TRANSACTION)) {
 		data[KNOT_CTL_IDX_TYPE] = "transaction";
-		const char *value = STATUS_EMPTY;
-		if (zone->control_update != NULL) {
-			value = (zone->control_update->flags & UPDATE_WFEV) ?
-			        "open-external" : "open";
-		}
-		data[KNOT_CTL_IDX_DATA] = value;
+		static const char * const status[] = {
+			[ZONE_CONTROL_NONE] = STATUS_EMPTY,
+			[ZONE_CONTROL_OPEN] = "open",
+			[ZONE_CONTROL_EXTERNAL] = "open-external",
+		};
+		data[KNOT_CTL_IDX_DATA] = status[ATOMIC_GET(zone->control_state)];
 		ret = knot_ctl_send(args->ctl, type, &data);
 		if (ret != KNOT_EOK) {
 			return ret;
@@ -379,7 +447,7 @@ static int zone_status(zone_t *zone, ctl_args_t *args)
 		}
 
 		data[KNOT_CTL_IDX_TYPE] = "XFR-freeze";
-		if (zone->timers->flags & LAST_XFROUT_FROZEN) {
+		if (zone_xfr_is_frozen(zone)) {
 			data[KNOT_CTL_IDX_DATA] = "yes";
 		} else {
 			data[KNOT_CTL_IDX_DATA] = STATUS_EMPTY;
@@ -448,13 +516,17 @@ static int zone_status(zone_t *zone, ctl_args_t *args)
 	if (MATCH_OR_FILTER(args, CTL_FILTER_STATUS_EVENTS)) {
 		for (zone_event_type_t i = 0; i < ZONE_EVENT_COUNT; i++) {
 			// Events not worth showing or used elsewhere.
-			if (i == ZONE_EVENT_UFREEZE || i == ZONE_EVENT_UTHAW) {
+			if (i == ZONE_EVENT_UFREEZE || i == ZONE_EVENT_UTHAW || i == ZONE_EVENT_NOTIFY_ACK) {
 				continue;
 			}
 
 			data[KNOT_CTL_IDX_TYPE] = zone_events_get_name(i);
-			time_t ev_time = zone_events_get_time(zone, i);
-			time_t running = zone->events.running;
+			pthread_mutex_lock(&zone->events.mx);
+			time_t queued = (i == ZONE_EVENT_NOTIFY) ? zone->events.notify_queued : 0;
+			time_t ev_time = queued ? queued : zone_events_get_time_locked(&zone->events, i);
+			time_t running = (i == ZONE_EVENT_NOTIFY && zone->events.notify_running) ? zone->events.notify_running :
+			                 (zone->events.type == i ? zone->events.running : 0);
+			pthread_mutex_unlock(&zone->events.mx);
 
 			knot_time_print_t format = TIME_PRINT_HUMAN_MIXED;
 			if (ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS],
@@ -462,7 +534,7 @@ static int zone_status(zone_t *zone, ctl_args_t *args)
 				format = TIME_PRINT_UNIX;
 			}
 
-			if (running && zone->events.type == i) {
+			if (running) {
 				char val_str[16];
 				ret = knot_time_print(format, running, val_str, sizeof(val_str));
 				if (ret == 0) {
@@ -470,7 +542,8 @@ static int zone_status(zone_t *zone, ctl_args_t *args)
 				}
 			} else if (ev_time <= 0) {
 				ret = snprintf(buff, sizeof(buff), STATUS_EMPTY);
-			} else if (ev_time <= time(NULL)) {
+			} else if (queued || ev_time <= time(NULL)) {
+				// An assigned worker is pending even if the wall clock stepped back.
 				bool frozen = ufrozen && ufreeze_applies(i);
 				char val_str[16];
 				ret = knot_time_print(format, ev_time, val_str, sizeof(val_str));
@@ -498,13 +571,14 @@ static int zone_status(zone_t *zone, ctl_args_t *args)
 	return KNOT_EOK;
 }
 
-static int zone_reload(zone_t *zone, _unused_ ctl_args_t *args)
+static int zone_reload(zone_t *zone, ctl_args_t *args)
 {
-	if (ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_FORCE)) {
-		return zone_reload_modules(conf(), args->server, zone->name);
-	}
-
 	return schedule_trigger(zone, args, ZONE_EVENT_LOAD, ZONE_EVFLAG_USER);
+}
+
+static int zone_reload_force(zone_t *zone, ctl_args_t *args)
+{
+	return zone_reload_modules(conf(), args->server, zone->name, true);
 }
 
 static int zone_refresh(zone_t *zone, _unused_ ctl_args_t *args)
@@ -514,7 +588,6 @@ static int zone_refresh(zone_t *zone, _unused_ ctl_args_t *args)
 		return KNOT_ENOTSUP;
 	}
 
-	zone->zonefile.bootstrap_cnt = 0; // restart delays
 	return schedule_trigger(zone, args, ZONE_EVENT_REFRESH, ZONE_EVFLAG_USER);
 }
 
@@ -530,7 +603,6 @@ static int zone_retransfer(zone_t *zone, ctl_args_t *args)
 		fl |= ZONE_EVFLAG_FIXFR;
 	}
 
-	zone->zonefile.bootstrap_cnt = 0; // restart delays
 	return schedule_trigger(zone, args, ZONE_EVENT_REFRESH, fl);
 }
 
@@ -549,7 +621,6 @@ static void common_failure(_unused_ ctl_args_t *args, int err, const char *msg)
 
 static int zone_notify(zone_t *zone, _unused_ ctl_args_t *args)
 {
-	zone_notifailed_clear(zone);
 	return schedule_trigger(zone, args, ZONE_EVENT_NOTIFY, ZONE_EVFLAG_USER);
 }
 
@@ -628,6 +699,23 @@ static void report_insufficient_backup(ctl_args_t *args, zone_backup_ctx_t *ctx)
 	}
 }
 
+static bool dispatch_blocks_event(const ctl_args_t *args)
+{
+	return args->on_dispatch_path && ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING);
+}
+
+static bool keys_only_backup(knot_backup_params_t filters)
+{
+	return (filters & BACKUP_PARAM_KEYSONLY) && !(filters & BACKUP_PARAM_EVENT);
+}
+
+static bool backup_needs_zone_event(const ctl_args_t *args, knot_backup_params_t filters)
+{
+	// Global components alone have no worker to wait for on an empty server.
+	return !keys_only_backup(filters) && (args->data[KNOT_CTL_IDX_ZONE] != NULL ||
+	                                      knot_zonedb_size(args->server->zone_db) != 0);
+}
+
 static int init_backup(ctl_args_t *args, bool restore_mode)
 {
 	if (!MATCH_AND_FILTER(args, CTL_FILTER_BACKUP_OUTDIR)) {
@@ -672,6 +760,12 @@ static int init_backup(ctl_args_t *args, bool restore_mode)
 	// Priority of '+kaspdb' over '+keysonly'.
 	filters &= ~((bool)(filters & BACKUP_PARAM_KASPDB) * BACKUP_PARAM_KEYSONLY);
 
+	// Keys-only work is synchronous unless the restored zone needs signing.
+	// Decide that per target, before restoring its keys.
+	if (dispatch_blocks_event(args) && backup_needs_zone_event(args, filters)) {
+		return KNOT_EBUSY;
+	}
+
 	bool forced = ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_FORCE);
 
 	zone_backup_ctx_t *ctx;
@@ -698,26 +792,47 @@ static int init_backup(ctl_args_t *args, bool restore_mode)
 	assert(ctx != NULL);
 
 	zone_backups_add(&args->server->backup_ctxs, ctx);
+	args->backup_ctx = ctx;
 
 	return ret;
 }
 
-static zone_backup_ctx_t *latest_backup_ctx(ctl_args_t *args)
+static bool zone_signing_enabled(zone_t *zone)
 {
-	// no need to mutex in this case
-	return (zone_backup_ctx_t *)TAIL(args->server->backup_ctxs.ctxs);
+	conf_val_t val = conf_zone_get(conf(), C_DNSSEC_SIGNING, zone->name);
+	return conf_bool(&val);
 }
 
-static int deinit_backup(ctl_args_t *args)
+static bool has_contents_for_key_reload(zone_t *zone)
 {
-	return zone_backup_deinit(latest_backup_ctx(args));
+	if (rcu_dereference(zone->contents) == NULL) {
+		log_zone_notice(zone->name, "zone is not loaded yet");
+		return false;
+	}
+	return true;
 }
 
-static int zone_keys_load(zone_t *zone, _unused_ ctl_args_t *args);
+// A load can already be signing with old keys before publishing its contents.
+// The COW semaphore spans both. Success means no publication can cross the
+// copy until the caller releases it; never wait here for a validator.
+static bool pin_unloaded_zone(zone_t *zone)
+{
+	if (!knot_sem_trywait(&zone->cow_lock)) {
+		return false;
+	}
+	if (has_contents_for_key_reload(zone)) {
+		knot_sem_post(&zone->cow_lock);
+		return false;
+	}
+	return true;
+}
 
 static int zone_backup_cmd(zone_t *zone, ctl_args_t *args)
 {
-	zone_backup_ctx_t *ctx = latest_backup_ctx(args);
+	zone_backup_ctx_t *ctx = args->backup_ctx;
+	bool keys_only = keys_only_backup(ctx->backup_params);
+	// Mixed restores reload signing keys inside the already reserved backup event.
+	bool reload_keys = ctx->restore_mode && keys_only && zone_signing_enabled(zone);
 	if (!ctx->restore_mode && ctx->failed) {
 		// No need to proceed with already faulty backup.
 		return KNOT_EOK;
@@ -731,41 +846,64 @@ static int zone_backup_cmd(zone_t *zone, ctl_args_t *args)
 		ret = KNOT_EPROGRESS;
 	}
 
-	if (ctx->restore_mode && zone->control_update != NULL && ret == KNOT_EOK) {
-		log_zone_warning(zone->name, "restoring backup not possible due to open control transaction");
+	// Another control client could open a transaction on this zone while
+	// we were waiting for an earlier zone. Reject before claiming the slot.
+	bool wait = !keys_only && ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING);
+	if ((ctx->restore_mode || wait) && zone->control_update != NULL && ret == KNOT_EOK) {
+		log_zone_warning(zone->name, "%s not possible due to open control transaction",
+		                 ctx->restore_mode ? "restoring backup" : "blocking backup");
 		ctx->failed = true;
 		ret = KNOT_TXN_EEXISTS;
 	}
 
-	if (ret == KNOT_EOK) {
-		ATOMIC_SET(zone->backup_ctx, ctx);
+	ctx->zone_count++;
+	if (ret != KNOT_EOK) {
+		pthread_mutex_unlock(&zone->cu_lock);
+		return ret;
 	}
+	bool pinned = reload_keys && dispatch_blocks_event(args);
+	if (pinned && !pin_unloaded_zone(zone)) {
+		pthread_mutex_unlock(&zone->cu_lock);
+		return KNOT_EBUSY;
+	}
+	ATOMIC_SET(zone->backup_ctx, ctx);
 	pthread_mutex_unlock(&zone->cu_lock);
 
-	ctx->zone_count++;
-
-	if (!ctx->backup_global && ret == KNOT_EOK) {
+	// Touch the server key only once. Later targets must neither repeat
+	// the copy nor proceed with a partial restore if it failed.
+	if (ctx->quic_pending) {
+		ctx->quic_pending = false;
+		ctx->quic_result = backup_quic(ctx, args->server->quic_active || args->server->tls_active);
+	}
+	ret = ctx->quic_result;
+	if (ret == KNOT_EOK && !ctx->backup_global) {
 		ret = global_backup(ctx, zone_catalog(zone), zone->name);
 	}
 
-	bool finish = false;
 	if ((ctx->backup_params & BACKUP_PARAM_KEYSONLY) && ret == KNOT_EOK) {
 		ret = zone_backup_keysonly(ctx, conf(), zone);
+	}
 
-		if (ctx->restore_mode && ret == KNOT_EOK) {
-			ret = zone_keys_load(zone, args);
-			if (ret == KNOT_ENOTSUP) { // Ignore if disabled signing.
+	if (pinned) {
+		knot_sem_post(&zone->cow_lock);
+	} else if (reload_keys && ret == KNOT_EOK) {
+		// Decide after copying: a concurrent load may now serve the old keys,
+		// or may still be preparing to publish them.
+		if (pin_unloaded_zone(zone)) {
+			knot_sem_post(&zone->cow_lock);
+		} else {
+			ret = schedule_trigger(zone, args, ZONE_EVENT_DNSSEC, ZONE_EVFLAG_USER);
+			if (ret == KNOT_EEMPTYZONE) {
+				// The concurrent load may have failed. There are no live keys to refresh.
 				ret = KNOT_EOK;
 			}
 		}
-
-		if (!(ctx->backup_params & BACKUP_PARAM_EVENT)) {
-			finish = true;
-		}
 	}
 
-	if (ret != KNOT_EOK || finish) {
+	if (ret != KNOT_EOK || keys_only) {
+		pthread_mutex_lock(&zone->cu_lock);
 		ATOMIC_SET(zone->backup_ctx, NULL);
+		pthread_mutex_unlock(&zone->cu_lock);
 		return ret;
 	}
 
@@ -773,7 +911,8 @@ static int zone_backup_cmd(zone_t *zone, ctl_args_t *args)
 	ctx->readers++;
 	pthread_mutex_unlock(&ctx->readers_mutex);
 
-	return schedule_trigger(zone, args, ZONE_EVENT_BACKUP, ZONE_EVFLAG_USER);
+	return schedule_event(zone, args, ZONE_EVENT_BACKUP,
+	                      ZONE_EVFLAG_USER | (wait ? ZONE_EVFLAG_REQUIRE_SIGN : 0));
 }
 
 static int zones_apply_backup(ctl_args_t *args, bool restore_mode)
@@ -790,10 +929,18 @@ static int zones_apply_backup(ctl_args_t *args, bool restore_mode)
 		return KNOT_CTL_EZONE;
 	}
 
-	zone_backup_ctx_t *ctx = latest_backup_ctx(args);
+	zone_backup_ctx_t *ctx = args->backup_ctx;
 
 	/* QUIC - server key and cert backup. */
-	ret = backup_quic(ctx, args->server->quic_active || args->server->tls_active);
+	// A named restore (or keys-only restore of configured zones) needs an
+	// admitted zone before changing the server key. A global restore with
+	// no configured zones must still be able to restore the key on its own.
+	ctx->quic_pending = restore_mode && (ctx->backup_params & BACKUP_PARAM_QUIC) &&
+	                    (args->data[KNOT_CTL_IDX_ZONE] != NULL ||
+	                     (keys_only_backup(ctx->backup_params) && knot_zonedb_size(args->server->zone_db) > 0));
+	if (!ctx->quic_pending) {
+		ret = backup_quic(ctx, args->server->quic_active || args->server->tls_active);
+	}
 	if (ret != KNOT_EOK) {
 		log_ctl_error("control, QUIC %s error (%s)",
 		              restore_mode ? "restore" : "backup",
@@ -818,7 +965,8 @@ static int zones_apply_backup(ctl_args_t *args, bool restore_mode)
 	ret = zones_apply(args, zone_backup_cmd);
 
 done:
-	ret_deinit = deinit_backup(args);
+	ret_deinit = zone_backup_deinit(ctx);
+	args->backup_ctx = NULL;
 	return ret != KNOT_EOK ? ret : ret_deinit;
 }
 
@@ -838,20 +986,14 @@ static int zone_validate(zone_t *zone, _unused_ ctl_args_t *args)
 	return schedule_trigger(zone, args, ZONE_EVENT_VALIDATE, ZONE_EVFLAG_USER);
 }
 
-static int zone_keys_load(zone_t *zone, _unused_ ctl_args_t *args)
+static int zone_keys_load(zone_t *zone, ctl_args_t *args)
 {
-	conf_val_t val = conf_zone_get(conf(), C_DNSSEC_SIGNING, zone->name);
-	if (!conf_bool(&val)) {
+	if (!zone_signing_enabled(zone)) {
 		args->suppress = true;
 		return KNOT_ENOTSUP;
 	}
-
-	if (zone->contents == NULL) {
-		log_zone_notice(zone->name, "zone is not loaded yet");
-		return KNOT_EOK;
-	}
-
-	return schedule_trigger(zone, args, ZONE_EVENT_DNSSEC, ZONE_EVFLAG_USER);
+	return has_contents_for_key_reload(zone) ?
+	       schedule_trigger(zone, args, ZONE_EVENT_DNSSEC, ZONE_EVFLAG_USER) : KNOT_EOK;
 }
 
 static int zone_key_roll(zone_t *zone, ctl_args_t *args)
@@ -919,31 +1061,12 @@ static int zone_thaw(zone_t *zone, _unused_ ctl_args_t *args)
 
 static int zone_xfr_freeze(zone_t *zone, _unused_ ctl_args_t *args)
 {
-	zone->timers->flags |= LAST_XFROUT_FROZEN | TIMERS_MODIFIED;
-
-	while (!(zone->timers_static->flags & LAST_XFROUT_FROZEN) &&
-	       ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING)) {
-		usleep(100000);
-	}
-
-	log_zone_info(zone->name, "outgoing XFR frozen");
-
-	return KNOT_EOK;
+	return zone_set_xfr_frozen(zone, true);
 }
 
 static int zone_xfr_thaw(zone_t *zone, _unused_ ctl_args_t *args)
 {
-	zone->timers->flags &= ~LAST_XFROUT_FROZEN;
-	zone->timers->flags |= TIMERS_MODIFIED;
-
-	while ((zone->timers_static->flags & LAST_XFROUT_FROZEN) &&
-	       ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING)) {
-		usleep(100000);
-	}
-
-	log_zone_info(zone->name, "outgoing XFR unfrozen");
-
-	return KNOT_EOK;
+	return zone_set_xfr_frozen(zone, false);
 }
 
 static int zone_txn_begin_l(zone_t *zone, _unused_ ctl_args_t *args)
@@ -958,22 +1081,29 @@ static int zone_txn_begin_l(zone_t *zone, _unused_ ctl_args_t *args)
 		return KNOT_ETRYAGAIN;
 	}
 
-	if (zone->events.running && zone->events.type >= 0 && zone->events.blocking[zone->events.type] != NULL) {
-		log_zone_warning(zone->name, "some blocking event running, try opening control transaction later");
+	if (zone_events_block_txn(zone, true)) {
+		log_zone_warning(zone->name, "reload or blocking event pending, try opening control transaction later");
 		return KNOT_ETRYAGAIN;
 	}
 
-	zone->control_update = malloc(sizeof(zone_update_t));
-	if (zone->control_update == NULL) {
+	zone_update_t *update = malloc(sizeof(*update));
+	if (update == NULL) {
 		return KNOT_ENOMEM;
 	}
 
 	zone_update_flags_t type = (zone->contents == NULL) ? UPDATE_FULL : UPDATE_INCREMENTAL;
 	zone_update_flags_t strict = (MATCH_AND_FILTER(args, CTL_FILTER_BEGIN_BENEVOLENT)) ? 0 : UPDATE_STRICT;
-	int ret = zone_update_init(zone->control_update, zone, type | strict);
+	// Claim the slot before init can wait for an outstanding COW update.
+	zone_control_set(zone, update, ZONE_CONTROL_OPEN);
+	int ret = zone_update_init(update, zone, type | strict);
 	if (ret != KNOT_EOK) {
-		free(zone->control_update);
-		zone->control_update = NULL;
+		zone_control_set(zone, NULL, ZONE_CONTROL_NONE);
+		free(update);
+	} else if (zone_events_block_txn(zone, true)) {
+		// A zone-only reload can freeze the zone while init waits for COW.
+		// The transaction hasn't been returned to its caller yet.
+		zone_control_clear(zone);
+		ret = KNOT_ETRYAGAIN;
 	}
 
 	return ret;
@@ -998,6 +1128,12 @@ static int zone_txn_commit_l(zone_t *zone, _unused_ ctl_args_t *args)
 		zone->control_update->flags |= UPDATE_EVOK;
 		knot_sem_post(&zone->control_update->external);
 		return KNOT_EOK;
+	}
+
+	// Validation replies above release a worker. An ordinary commit, on
+	// the other hand, could be overwritten by the replacement's zone file.
+	if (zone_events_block_txn(zone, false)) {
+		return KNOT_EBUSY;
 	}
 
 	int ret = zone_update_semcheck(conf(), zone->control_update);
@@ -1047,9 +1183,9 @@ static int zone_txn_commit_l(zone_t *zone, _unused_ ctl_args_t *args)
 	}
 
 	free(zone->control_update);
-	zone->control_update = NULL;
+	zone_control_set(zone, NULL, ZONE_CONTROL_NONE);
 
-	zone_schedule_notify(conf(), zone, 0);
+	zone_schedule_notify(conf(), zone, 0, NOTIFY_ON_CHANGE);
 
 	return KNOT_EOK;
 }
@@ -1062,19 +1198,12 @@ static int zone_txn_commit(zone_t *zone, ctl_args_t *args)
 	return ret;
 }
 
-static int zone_txn_abort_l(zone_t *zone, _unused_ ctl_args_t *args)
+static int zone_txn_abort_l(zone_t *zone, ctl_args_t *args)
 {
-	if (zone->control_update == NULL) {
+	if (!zone_control_abort(zone)) {
 		args->suppress = true;
 		return KNOT_TXN_ENOTEXISTS;
 	}
-
-	if (zone->control_update->flags & UPDATE_WFEV) {
-		knot_sem_post(&zone->control_update->external);
-		return KNOT_EOK;
-	}
-
-	zone_control_clear(zone);
 	return KNOT_EOK;
 }
 
@@ -1918,8 +2047,12 @@ static int zone_purge(zone_t *zone, ctl_args_t *args)
 		MATCH_AND_FILTER(args, CTL_FILTER_PURGE_KEYS)    * PURGE_ZONE_KEYS |
 		PURGE_ZONE_NOSYNC; // Purge even zonefiles with disabled syncing.
 
+	// Don't leave destructive flags behind for the next (possibly filtered) purge.
+	if (ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING) && zone->control_update != NULL) {
+		return KNOT_TXN_EEXISTS;
+	}
 	zone_set_flag(zone, (zone_flag_t)params);
-	return schedule_trigger(zone, args, ZONE_EVENT_PURGE, ZONE_EVFLAG_USER);
+	return schedule_event(zone, args, ZONE_EVENT_PURGE, ZONE_EVFLAG_USER);
 }
 
 int ctl_dump_ctr(stats_dump_params_t *params, stats_dump_ctx_t *ctx)
@@ -2078,7 +2211,7 @@ static int ctl_zone(ctl_args_t *args, ctl_cmd_t cmd)
 
 static void check_zone_txn(zone_t *zone, const knot_dname_t **exists)
 {
-	if (zone->control_update != NULL && !(zone->control_update->flags & UPDATE_WFEV)) {
+	if (ATOMIC_GET(zone->control_state) == ZONE_CONTROL_OPEN) {
 		*exists = zone->name;
 	}
 }
@@ -2111,13 +2244,16 @@ static int server_status(ctl_args_t *args)
 		if (strcasecmp(type, CMD_STATUS_VERSION) == 0) {
 			ret = snprintf(buff, sizeof(buff), "%s", PACKAGE_VERSION);
 		} else if (strcasecmp(type, CMD_STATUS_WORKERS) == 0) {
-			int running_bkg_wrk, wrk_queue;
+			int running_bkg_wrk, wrk_queue, running_notify, notify_queue;
 			worker_pool_status(args->server->workers, false, &running_bkg_wrk, &wrk_queue);
+			worker_pool_status(args->server->notify_workers, false, &running_notify, &notify_queue);
 			ret = snprintf(buff, sizeof(buff), "UDP workers: %zu, TCP workers: %zu, "
-			               "XDP workers: %zu, background workers: %zu (running: %d, pending: %d)",
+			               "XDP workers: %zu, background workers: %zu (running: %d, pending: %d), "
+			               "NOTIFY workers: %zu, NOTIFY workers running: %d, NOTIFY workers pending: %d",
 			               conf()->cache.srv_udp_threads, conf()->cache.srv_tcp_threads,
 			               conf()->cache.srv_xdp_threads, conf()->cache.srv_bg_threads,
-			               running_bkg_wrk, wrk_queue);
+			               running_bkg_wrk, wrk_queue, conf()->cache.srv_bg_threads,
+			               running_notify, notify_queue);
 		} else if (strcasecmp(type, CMD_STATUS_CONFIG) == 0) {
 			ret = snprintf(buff, sizeof(buff), "%s", configure_summary);
 		} else if (strcasecmp(type, CMD_STATUS_CERT) == 0) {
@@ -2158,7 +2294,7 @@ static int ctl_server(ctl_args_t *args, ctl_cmd_t cmd)
 	case CTL_RELOAD:
 		ret = check_no_zone_txn(args->server, "server reload");
 		if (ret == KNOT_EOK) {
-			ret = server_reload(args->server, RELOAD_FULL);
+			ret = server_reload(args->server, RELOAD_FULL, !args->on_dispatch_path);
 		}
 		if (ret != KNOT_EOK) {
 			ctl_send_error(args, knot_strerror(ret));
@@ -2322,12 +2458,16 @@ static int ctl_conf_txn(ctl_args_t *args, ctl_cmd_t cmd)
 			break;
 		}
 
-		ret = server_reload(args->server, RELOAD_COMMIT);
+		ret = server_reload(args->server, RELOAD_COMMIT, false);
 		break;
 	default:
 		assert(0);
 		ret = KNOT_EINVAL;
 	}
+
+	// A commit can consume the transaction even if activating the new
+	// configuration fails. Record ownership before dropping the control lock.
+	*args->exclusive = conf()->io.txn != NULL && pthread_equal(conf()->io.thread_id, pthread_self());
 
 	if (ret != KNOT_EOK) {
 		ctl_send_error(args, knot_strerror(ret));
@@ -2496,10 +2636,15 @@ static int ctl_conf_modify(ctl_args_t *args, ctl_cmd_t cmd)
 }
 
 typedef enum {
-	CTL_LOCK_NONE   = 0,
-	CTL_LOCK_SRV_R  = (1 << 0), // Can run in parallel with other R commands.
-	CTL_LOCK_SRV_W  = (1 << 1), // Cannot run in parallel with other commands.
-	CTL_LOCK_SRV_E  = (1 << 2), // Cannot run in parallel with evsched freezing/resuming routines in main thr.
+	CTL_LOCK_SRV_R    = 0,        // Can run in parallel with other readers.
+	CTL_LOCK_SRV_W    = (1 << 0), // Exclusive access to control resources.
+	CTL_LOCK_ZONE_R   = (1 << 1), // Pin DB membership; take ctl_lock per unit.
+	CTL_LOCK_WORKERS  = (1 << 2), // Exclude exclusive worker commands.
+	CTL_LOCK_RELOAD   = (1 << 3), // Exclude a full reload, including its worker drain.
+	CTL_LOCK_ZONE_WAIT = CTL_LOCK_WORKERS | CTL_LOCK_RELOAD, // Also pins DB membership.
+	CTL_LOCK_EVENT_EXCL = CTL_LOCK_SRV_W | CTL_LOCK_ZONE_WAIT, // Reload exclusion pins membership.
+	CTL_LOCK_DB_EXCL   = CTL_LOCK_SRV_W | CTL_LOCK_ZONE_R | CTL_LOCK_RELOAD,
+	CTL_LOCK_ORPHAN_EXCL = CTL_LOCK_DB_EXCL | CTL_LOCK_WORKERS,
 } ctl_lock_flag_t;
 
 typedef struct {
@@ -2513,48 +2658,48 @@ static const desc_t cmd_table[] = {
 
 	[CTL_STATUS]          = { "status",             ctl_server,       CTL_LOCK_SRV_R },
 	[CTL_STOP]            = { "stop",               ctl_server,       CTL_LOCK_SRV_R },
-	[CTL_RELOAD]          = { "reload",             ctl_server,       CTL_LOCK_SRV_W | CTL_LOCK_SRV_E },
+	[CTL_RELOAD]          = { "reload",             ctl_server,       CTL_LOCK_DB_EXCL },
 	[CTL_STATS]           = { "stats",              ctl_stats,        CTL_LOCK_SRV_R },
 
-	[CTL_ZONE_STATUS]     = { "zone-status",        ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_RELOAD]     = { "zone-reload",        ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_REFRESH]    = { "zone-refresh",       ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_RETRANSFER] = { "zone-retransfer",    ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_NOTIFY]     = { "zone-notify",        ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_FLUSH]      = { "zone-flush",         ctl_zone,         CTL_LOCK_SRV_R },
+	[CTL_ZONE_STATUS]     = { "zone-status",        ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_RELOAD]     = { "zone-reload",        ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_REFRESH]    = { "zone-refresh",       ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_RETRANSFER] = { "zone-retransfer",    ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_NOTIFY]     = { "zone-notify",        ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_FLUSH]      = { "zone-flush",         ctl_zone,         CTL_LOCK_ZONE_WAIT },
 	  // Backup and restore must be exclusive as the global backup ctx is accessed.
-	[CTL_ZONE_BACKUP]     = { "zone-backup",        ctl_zone,         CTL_LOCK_SRV_W },
-	[CTL_ZONE_RESTORE]    = { "zone-restore",       ctl_zone,         CTL_LOCK_SRV_W },
-	[CTL_ZONE_SIGN]       = { "zone-sign",          ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_VALIDATE]   = { "zone-validate",      ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_KEYS_LOAD]  = { "zone-keys-load",     ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_KEY_ROLL]   = { "zone-key-rollover",  ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_KSK_SBM]    = { "zone-ksk-submitted", ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_FREEZE]     = { "zone-freeze",        ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_THAW]       = { "zone-thaw",          ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_XFR_FREEZE] = { "zone-xfr-freeze",    ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_XFR_THAW]   = { "zone-xfr-thaw",      ctl_zone,         CTL_LOCK_SRV_R },
+	[CTL_ZONE_BACKUP]     = { "zone-backup",        ctl_zone,         CTL_LOCK_EVENT_EXCL },
+	[CTL_ZONE_RESTORE]    = { "zone-restore",       ctl_zone,         CTL_LOCK_EVENT_EXCL },
+	[CTL_ZONE_SIGN]       = { "zone-sign",          ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_VALIDATE]   = { "zone-validate",      ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_KEYS_LOAD]  = { "zone-keys-load",     ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_KEY_ROLL]   = { "zone-key-rollover",  ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_KSK_SBM]    = { "zone-ksk-submitted", ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_FREEZE]     = { "zone-freeze",        ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_THAW]       = { "zone-thaw",          ctl_zone,         CTL_LOCK_ZONE_WAIT },
+	[CTL_ZONE_XFR_FREEZE] = { "zone-xfr-freeze",    ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_XFR_THAW]   = { "zone-xfr-thaw",      ctl_zone,         CTL_LOCK_ZONE_R },
 
-	[CTL_ZONE_READ]       = { "zone-read",          ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_BEGIN]      = { "zone-begin",         ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_COMMIT]     = { "zone-commit",        ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_ABORT]      = { "zone-abort",         ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_DIFF]       = { "zone-diff",          ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_GET]        = { "zone-get",           ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_SET]        = { "zone-set",           ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_UNSET]      = { "zone-unset",         ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_PURGE]      = { "zone-purge",         ctl_zone,         CTL_LOCK_SRV_W },
-	[CTL_ZONE_STATS]      = { "zone-stats",	        ctl_zone,         CTL_LOCK_SRV_R },
-	[CTL_ZONE_SERIAL_SET] = { "zone-serial-set",    ctl_zone,         CTL_LOCK_SRV_R },
+	[CTL_ZONE_READ]       = { "zone-read",          ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_BEGIN]      = { "zone-begin",         ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_COMMIT]     = { "zone-commit",        ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_ABORT]      = { "zone-abort",         ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_DIFF]       = { "zone-diff",          ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_GET]        = { "zone-get",           ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_SET]        = { "zone-set",           ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_UNSET]      = { "zone-unset",         ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_PURGE]      = { "zone-purge",         ctl_zone,         CTL_LOCK_EVENT_EXCL },
+	[CTL_ZONE_STATS]      = { "zone-stats",	        ctl_zone,         CTL_LOCK_ZONE_R },
+	[CTL_ZONE_SERIAL_SET] = { "zone-serial-set",    ctl_zone,         CTL_LOCK_ZONE_R },
 
 	  // CTL_CONF_LIST can either read live conf or conf txn. The latter would deserve
 	  // CTL_LOCK_SRV_W, but when conf txn exists, all cmds are done by single thread anyway.
 	[CTL_CONF_LIST]       = { "conf-list",          ctl_conf_list,    CTL_LOCK_SRV_R },
 	[CTL_CONF_READ]       = { "conf-read",          ctl_conf_read,    CTL_LOCK_SRV_R },
-	  // CTL_CONF_BEGIN is locked only during conf-begin, not for the whole duration of
-	  // the transaction.
-	[CTL_CONF_BEGIN]      = { "conf-begin",         ctl_conf_txn,     CTL_LOCK_SRV_W },
-	[CTL_CONF_COMMIT]     = { "conf-commit",        ctl_conf_txn,     CTL_LOCK_SRV_W | CTL_LOCK_SRV_E },
+	  // Let blocking zone commands receive validation replies before conf-begin
+	  // claims the socket. Release the locks once the transaction opens.
+	[CTL_CONF_BEGIN]      = { "conf-begin",         ctl_conf_txn,     CTL_LOCK_DB_EXCL },
+	[CTL_CONF_COMMIT]     = { "conf-commit",        ctl_conf_txn,     CTL_LOCK_DB_EXCL },
 	[CTL_CONF_ABORT]      = { "conf-abort",         ctl_conf_txn,     CTL_LOCK_SRV_W },
 	[CTL_CONF_DIFF]       = { "conf-diff",          ctl_conf_read,    CTL_LOCK_SRV_W },
 	[CTL_CONF_GET]        = { "conf-get",           ctl_conf_read,    CTL_LOCK_SRV_W },
@@ -2588,50 +2733,230 @@ ctl_cmd_t ctl_str_to_cmd(const char *cmd_str)
 	return CTL_NONE;
 }
 
-static int ctl_lock(server_t *server, ctl_lock_flag_t flags, struct timespec *ts)
+static int ctl_rwlock(pthread_rwlock_t *lock, bool write, const struct timespec *ts)
 {
-	int ret;
-	if ((flags & CTL_LOCK_SRV_E)) {
-#if !defined(__APPLE__)
-		ret = pthread_mutex_timedlock(&server->ctl_lock_ex, ts);
-#else
-		ret = pthread_mutex_lock(&server->ctl_lock_ex);
-#endif
-		if (ret != 0) {
-			return KNOT_EBUSY;
+	if (ts == NULL) {
+		return write ? pthread_rwlock_trywrlock(lock) : pthread_rwlock_tryrdlock(lock);
+	}
+	if (!time_is_zero(ts)) {
+#if defined(__APPLE__)
+		// Darwin has no timed rwlock. Cap each retry by the remaining time.
+		for (;;) {
+			int ret = write ? pthread_rwlock_trywrlock(lock) : pthread_rwlock_tryrdlock(lock);
+			if (ret != EBUSY) {
+				return ret;
+			}
+			struct timespec now = time_now_opt(CLOCK_REALTIME, 0);
+			struct timespec delay = time_diff(&now, ts);
+			if (delay.tv_sec < 0 || time_is_zero(&delay)) {
+				return ETIMEDOUT;
+			}
+			if (delay.tv_sec > 0 || delay.tv_nsec > 1000000) {
+				delay = (struct timespec){ .tv_nsec = 1000000 };
+			}
+			nanosleep(&delay, NULL);
 		}
-	}
-
-	if ((flags & CTL_LOCK_SRV_W)) {
-		assert(!(flags & CTL_LOCK_SRV_R));
-#if !defined(__APPLE__)
-		ret = pthread_rwlock_timedwrlock(&server->ctl_lock, ts);
 #else
-		ret = pthread_rwlock_wrlock(&server->ctl_lock);
+		return write ? pthread_rwlock_timedwrlock(lock, ts) : pthread_rwlock_timedrdlock(lock, ts);
 #endif
 	}
-	if ((flags & CTL_LOCK_SRV_R)) {
-#if !defined(__APPLE__)
-		ret = pthread_rwlock_timedrdlock(&server->ctl_lock, ts);
-#else
-		ret = pthread_rwlock_rdlock(&server->ctl_lock);
-#endif
-	}
-
-	if (ret != 0 && (flags & CTL_LOCK_SRV_E)) {
-		pthread_mutex_unlock(&server->ctl_lock_ex);
-	}
-
-	return (ret != 0 ? KNOT_EBUSY : KNOT_EOK);
+	return write ? pthread_rwlock_wrlock(lock) : pthread_rwlock_rdlock(lock);
 }
 
-static void ctl_unlock(server_t *server, ctl_lock_flag_t flags)
+static void ctl_unlock_outer(server_t *server, ctl_lock_flag_t flags)
 {
-	pthread_rwlock_unlock(&server->ctl_lock);
-
-	if ((flags & CTL_LOCK_SRV_E)) {
-		pthread_mutex_unlock(&server->ctl_lock_ex);
+	if (flags & CTL_LOCK_ZONE_R) {
+		pthread_rwlock_unlock(&server->ctl_zonedb_lock);
 	}
+	if (flags & CTL_LOCK_RELOAD) {
+		pthread_rwlock_unlock(&server->ctl_reload_lock);
+	}
+	if (flags & CTL_LOCK_WORKERS) {
+		pthread_rwlock_unlock(&server->ctl_worker_lock);
+	}
+}
+
+// Exclude blocking control waiters before taking locks their validation
+// replies need. Membership alone doesn't prevent draining the worker pools.
+static int ctl_lock_outer(server_t *server, ctl_lock_flag_t flags, const struct timespec *ts)
+{
+	bool write = flags & CTL_LOCK_SRV_W;
+	if ((flags & CTL_LOCK_WORKERS) && ctl_rwlock(&server->ctl_worker_lock, write, ts) != 0) {
+		return KNOT_EBUSY;
+	}
+	if ((flags & CTL_LOCK_RELOAD) && ctl_rwlock(&server->ctl_reload_lock, write, ts) != 0) {
+		ctl_unlock_outer(server, flags & CTL_LOCK_WORKERS);
+		return KNOT_EBUSY;
+	}
+	if ((flags & CTL_LOCK_ZONE_R) && ctl_rwlock(&server->ctl_zonedb_lock, write, ts) != 0) {
+		ctl_unlock_outer(server, flags & ~CTL_LOCK_ZONE_R);
+		return KNOT_EBUSY;
+	}
+	return KNOT_EOK;
+}
+
+static ctl_lock_flag_t command_locks(const ctl_args_t *args)
+{
+	if (args->cmd == CTL_ZONE_FLUSH && MATCH_AND_FILTER(args, CTL_FILTER_FLUSH_OUTDIR)) {
+		// Dumping directly to a directory doesn't wait for a zone event.
+		return CTL_LOCK_ZONE_R;
+	}
+	if (args->cmd == CTL_ZONE_PURGE && MATCH_AND_FILTER(args, CTL_FILTER_PURGE_ORPHAN)) {
+		// Absence in the outgoing DB during a reload drain isn't proof of orphanhood.
+		return CTL_LOCK_ORPHAN_EXCL;
+	}
+	return cmd_table[args->cmd].locks;
+}
+
+// A blocking NOTIFY cannot run before answering. Wait before pinning the
+// DB: synchronous startup may first need a reload to install catalog members.
+static int wait_notify_start(server_t *server, const struct timespec *timeout, bool pinned)
+{
+	int ret = KNOT_EOK;
+	pthread_mutex_lock(&server->ctl_notify_lock);
+	while (!server->ctl_notify_ready && !server->ctl_notify_closed) {
+		if (pinned) {
+			ret = KNOT_EBUSY; // Don't pin batch membership while waiting for startup.
+			break;
+		}
+		int err = time_is_zero(timeout) ? pthread_cond_wait(&server->ctl_notify_cond, &server->ctl_notify_lock) :
+		          pthread_cond_timedwait(&server->ctl_notify_cond, &server->ctl_notify_lock, timeout);
+		if (err == 0 && !time_is_zero(timeout) && time_passed(CLOCK_REALTIME, timeout)) {
+			err = ETIMEDOUT;
+		}
+		if (err != 0) {
+			ret = (err == ETIMEDOUT) ? KNOT_CTL_ETIMEOUT : knot_map_errno_code(err);
+			break;
+		}
+	}
+	if (ret == KNOT_EOK && server->ctl_notify_closed) {
+		ret = KNOT_EINTR;
+	}
+	pthread_mutex_unlock(&server->ctl_notify_lock);
+	return ret;
+}
+
+// NULL selects try-lock, unlike the zero timespec (unlimited wait).
+static const struct timespec *lock_deadline(const ctl_args_t *args)
+{
+	return args->on_dispatch_path ? NULL : &args->timeout;
+}
+
+static int lock_zone_unit(ctl_args_t *args, ctl_lock_flag_t locks, bool replace, ctl_lock_flag_t *pins)
+{
+	server_t *server = args->server;
+	bool wait = replace || args->zone_wait;
+	// Both waiting for an event and draining a zone for replacement may
+	// need a validator's reply on this socket. Refuse before scheduling.
+	if (wait && args->on_dispatch_path) {
+		return KNOT_EBUSY;
+	}
+	if (blocking_notify(args)) {
+		int ret = wait_notify_start(server, &args->timeout, *pins != 0);
+		if (ret != KNOT_EOK) {
+			return ret;
+		}
+	}
+	// Later units may change flags. If the workers are already draining,
+	// nonblocking commands (including validation replies) can still run.
+	// Never wait for a worker pin while already pinning DB membership.
+	if (locks == CTL_LOCK_ZONE_WAIT && (!*pins || (wait && *pins != CTL_LOCK_ZONE_WAIT))) {
+		int ret = ctl_lock_outer(server, locks, !*pins && wait ? &args->timeout : NULL);
+		if (ret == KNOT_EOK) {
+			ctl_unlock_outer(server, *pins);
+			*pins = locks;
+		} else if (wait) {
+			return ret;
+		}
+	}
+	if (!*pins) {
+		int ret = ctl_lock_outer(server, CTL_LOCK_ZONE_R, lock_deadline(args));
+		if (ret != KNOT_EOK) {
+			return ret;
+		}
+		*pins = CTL_LOCK_ZONE_R;
+	}
+	if (blocking_notify(args)) {
+		return KNOT_EOK; // Each target uses its pinned DB slot and the NOTIFY mutex.
+	}
+	return ctl_lock_command(args, replace, lock_deadline(args)) ? KNOT_EOK : KNOT_EBUSY;
+}
+
+static int zones_apply(ctl_args_t *args, int (*fcn)(zone_t *, ctl_args_t *))
+{
+	bool all = args->data[KNOT_CTL_IDX_ZONE] == NULL;
+	ctl_lock_flag_t locks = command_locks(args);
+	ctl_lock_flag_t pins = 0;
+	int ret = KNOT_EOK;
+	do {
+		// Syntax is independent of readiness. Resolve membership later, under
+		// the DB pin, so a valid name can refer to an incoming catalog member.
+		knot_dname_storage_t buf;
+		knot_dname_t *name = NULL;
+		if (!all) {
+			name = knot_dname_from_str(buf, args->data[KNOT_CTL_IDX_ZONE], sizeof(buf));
+			if (name == NULL) {
+				log_ctl_zone_str_error(args->data[KNOT_CTL_IDX_ZONE], "control, error (%s)", knot_strerror(KNOT_EINVAL));
+				ctl_send_error(args, knot_strerror(KNOT_EINVAL));
+				continue;
+			}
+			knot_dname_to_lower(name);
+		}
+		if (locks & CTL_LOCK_SRV_W) {
+			// A later named unit may introduce the blocking flag.
+			if (args->exclusive_event && dispatch_blocks_event(args) &&
+			    (fcn != zone_backup_cmd || backup_needs_zone_event(args, args->backup_ctx->backup_params))) {
+				if (fcn == zone_backup_cmd) {
+					args->backup_ctx->failed = true;
+				}
+				ctl_send_error(args, knot_strerror(KNOT_EBUSY));
+				continue;
+			}
+			zones_apply_one(args, name, fcn);
+			continue;
+		}
+
+		const char *flags = args->data[KNOT_CTL_IDX_FLAGS];
+		bool replace = fcn == zone_reload && ctl_has_flag(flags, CTL_FLAG_FORCE);
+		args->zone_wait = locks == CTL_LOCK_ZONE_WAIT && !replace && ctl_has_flag(flags, CTL_FLAG_BLOCKING);
+		ret = lock_zone_unit(args, locks, replace, &pins);
+		if (ret != KNOT_EOK) {
+			ctl_send_error(args, knot_strerror(ret));
+			continue;
+		}
+		zones_apply_one(args, name, replace ? zone_reload_force : fcn);
+		ctl_unlock_command(args);
+	} while (!all && next_zone(args, &ret));
+	ctl_unlock_outer(args->server, pins);
+	return ret;
+}
+
+static bool pool_busy(worker_pool_t *pool)
+{
+	int running, queued;
+	worker_pool_status(pool, false, &running, &queued);
+	return running != 0 || queued != 0;
+}
+
+// With the scheduler paused under the reload lock there can be no new zone
+// dispatch. Already dispatched SOA captures can still hand off network work.
+static bool dispatch_can_drain(ctl_args_t *args)
+{
+	server_t *server = args->server;
+	if (pool_busy(server->notify_workers)) {
+		return false;
+	}
+	if (args->cmd == CTL_CONF_COMMIT) {
+		// The config writer excludes ordinary zone transactions. Let the finite
+		// backlog finish, waking on an actual validator or remote operation.
+		const struct timespec *until = time_is_zero(&args->timeout) ? NULL : &args->timeout;
+		if (!worker_pool_wait_local(server->workers, until) || (until && time_passed(CLOCK_REALTIME, until))) {
+			return false;
+		}
+	} else if (pool_busy(server->workers)) {
+		return false;
+	}
+	return !pool_busy(server->notify_workers);
 }
 
 int ctl_exec(ctl_cmd_t cmd, ctl_args_t *args)
@@ -2640,16 +2965,61 @@ int ctl_exec(ctl_cmd_t cmd, ctl_args_t *args)
 		return KNOT_EINVAL;
 	}
 
-	args->timeout = time_now_opt(CLOCK_REALTIME, conf()->cache.ctl_timeout);
-
-	int ret = ctl_lock(args->server, cmd_table[cmd].locks, &args->timeout);
-	if (ret != KNOT_EOK) {
-		ctl_send_error(args, knot_strerror(ret));
-		return ret;
+	int timeout_ms = conf()->cache.ctl_timeout;
+	args->timeout = timeout_ms ? time_now_opt(CLOCK_REALTIME, timeout_ms) : (struct timespec){ 0 };
+	args->cmd = cmd;
+	args->ctl_locked = false;
+	args->backup_ctx = NULL;
+	args->zone_wait = false;
+	ctl_lock_flag_t locks = command_locks(args);
+	args->exclusive_event = locks == CTL_LOCK_EVENT_EXCL;
+	if (locks == CTL_LOCK_ZONE_R || locks == CTL_LOCK_ZONE_WAIT) {
+		return cmd_table[cmd].fcn(args, cmd);
 	}
-
-	ret = cmd_table[cmd].fcn(args, cmd);
-	ctl_unlock(args->server, cmd_table[cmd].locks);
+	if (cmd == CTL_ZONE_PURGE && args->exclusive_event && dispatch_blocks_event(args)) {
+		ctl_send_error(args, knot_strerror(KNOT_EBUSY));
+		return KNOT_EBUSY;
+	}
+	const struct timespec *timeout = lock_deadline(args);
+	bool probe = args->on_dispatch_path && (cmd == CTL_RELOAD || cmd == CTL_CONF_COMMIT);
+	bool paused = false;
+	int ret = KNOT_EOK;
+	// Keep only reload exclusion across the admission wait, not membership
+	// or control locks. Reject before changing the configuration transaction.
+	if (probe) {
+		if (ctl_rwlock(&args->server->ctl_reload_lock, true, NULL) != 0) {
+			ctl_send_error(args, knot_strerror(KNOT_EBUSY));
+			return KNOT_EBUSY;
+		}
+		locks &= ~CTL_LOCK_RELOAD;
+		paused = cmd == CTL_RELOAD || (conf()->io.txn != NULL &&
+		         pthread_equal(conf()->io.thread_id, pthread_self()) &&
+		         server_reload_drains_zones(RELOAD_COMMIT, conf()->io.flags));
+		if (paused) {
+			evsched_pause(&args->server->sched);
+			ret = dispatch_can_drain(args) ? KNOT_EOK : KNOT_EBUSY;
+		}
+	}
+	if (ret == KNOT_EOK) {
+		ret = ctl_lock_outer(args->server, locks, timeout);
+	}
+	if (ret == KNOT_EOK && !ctl_lock_command(args, locks & CTL_LOCK_SRV_W, timeout)) {
+		ctl_unlock_outer(args->server, locks);
+		ret = KNOT_EBUSY;
+	}
+	if (ret == KNOT_EOK) {
+		ret = cmd_table[cmd].fcn(args, cmd);
+		ctl_unlock_command(args);
+		ctl_unlock_outer(args->server, locks);
+	} else {
+		ctl_send_error(args, knot_strerror(ret));
+	}
+	if (paused) {
+		evsched_resume(&args->server->sched);
+	}
+	if (probe) {
+		pthread_rwlock_unlock(&args->server->ctl_reload_lock);
+	}
 
 	return ret;
 }

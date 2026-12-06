@@ -14,18 +14,10 @@
 
 #include "contrib/macros.h"
 #include "contrib/time.h"
-#include "contrib/ucw/lists.h"
+#include "libknot/quic/session.h"
 #include "libknot/attribute.h"
 #include "libknot/error.h"
 #include "libknot/quic/tls_common.h"
-
-typedef struct knot_tls_session {
-	node_t n;
-	gnutls_datum_t tls_session;
-	size_t quic_params_len;
-	// NOTE this differs from definition in quic.c, basically TLS requires the
-	// quic_params to be zero and QUIC non-zero.
-} knot_tls_session_t;
 
 _public_
 knot_tls_ctx_t *knot_tls_ctx_new(struct knot_creds *creds, unsigned io_timeout,
@@ -70,8 +62,8 @@ knot_tls_conn_t *knot_tls_conn_new(knot_tls_ctx_t *ctx, int sock_fd)
 	res->ctx = ctx;
 	res->fd = sock_fd;
 
-	int ret = knot_tls_session(&res->session, ctx->creds, ctx->priority,
-	                           ctx->flags);
+	int ret = tls_session_init(&res->session, ctx->creds, ctx->priority,
+	                           ctx->flags, &res->session_creds);
 	if (ret != KNOT_EOK) {
 		goto fail;
 	}
@@ -93,6 +85,7 @@ void knot_tls_conn_del(knot_tls_conn_t *conn)
 	if (conn != NULL && conn->fd_clones_count-- < 1) {
 		(void)gnutls_bye(conn->session, GNUTLS_SHUT_WR);
 		gnutls_deinit(conn->session);
+		knot_creds_free(conn->session_creds);
 		free(conn);
 	}
 }
@@ -121,6 +114,7 @@ struct knot_tls_session *knot_tls_session_save(knot_tls_conn_t *conn)
 		free(session);
 		return NULL;
 	}
+	session->auth = knot_creds_hash(conn->session_creds);
 	conn->flags |= KNOT_TLS_CONN_SESSION_TAKEN;
 
 	return session;
@@ -129,7 +123,7 @@ struct knot_tls_session *knot_tls_session_save(knot_tls_conn_t *conn)
 _public_
 int knot_tls_session_load(knot_tls_conn_t *conn, struct knot_tls_session *session)
 {
-	if (session == NULL || (conn != NULL && session->quic_params_len > 0)) {
+	if (session == NULL || (conn != NULL && !tls_ticket_matches(session, knot_creds_hash(conn->session_creds)))) {
 		return KNOT_EINVAL;
 	}
 
@@ -179,8 +173,8 @@ int knot_tls_handshake(knot_tls_conn_t *conn, bool oneshot)
 			}
 		}
 		conn->flags |= KNOT_TLS_CONN_HANDSHAKE_DONE;
-		return knot_tls_pin_check(conn->session, conn->ctx->creds) == KNOT_EOK
-		       && knot_tls_cert_check(conn->session, conn->ctx->creds) == KNOT_EOK
+		return knot_tls_pin_check(conn->session, conn->session_creds) == KNOT_EOK
+		       && knot_tls_cert_check(conn->session, conn->session_creds) == KNOT_EOK
 		               ? KNOT_EOK
 		               : KNOT_EBADCERT;
 	case GNUTLS_E_TIMEDOUT:

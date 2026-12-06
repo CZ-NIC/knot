@@ -30,8 +30,24 @@ int event_backup(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 	}
 
 	if (restore) {
+		// Keep the optional key reload and the remaining restore in one event:
+		// timing out its control waiter must not discard the file or DB work.
+		if ((ctx->backup_params & BACKUP_PARAM_KEYSONLY) && !zone_contents_is_empty(zone->contents)) {
+			conf_val_t val = conf_zone_get(conf, C_DNSSEC_SIGNING, zone->name);
+			if (conf_bool(&val)) {
+				ret = event_dnssec(conf, zone, ZONE_EVFLAG_USER);
+				if (ret != KNOT_EOK) {
+					if (flags & ZONE_EVFLAG_REQUIRE_SIGN) {
+						goto done;
+					}
+					log_zone_warning(zone->name, "failed to sign outgoing zone (%s), continuing restore",
+					                 knot_strerror(ret));
+				}
+			}
+		}
+
 		// expire zone
-		zone_contents_t *expired = zone_switch_contents(zone, NULL);
+		zone_contents_t *expired = zone_reset_contents(zone, ctx->backup_params & BACKUP_PARAM_TIMERS);
 		synchronize_rcu();
 		knot_sem_wait(&zone->cow_lock);
 		zone_contents_deep_free(expired);
@@ -54,7 +70,11 @@ int event_backup(conf_t *conf, zone_t *zone, zone_evflag_t flags)
 	}
 
 done:
-	ret_deinit = zone_backup_deinit(ctx);
+	// zone-begin inspects restore_mode under cu_lock. Detach the context
+	// before dropping the event's reference, even if its caller timed out.
+	pthread_mutex_lock(&zone->cu_lock);
 	ATOMIC_SET(zone->backup_ctx, NULL);
+	pthread_mutex_unlock(&zone->cu_lock);
+	ret_deinit = zone_backup_deinit(ctx);
 	return (ret != KNOT_EOK) ? ret : ret_deinit;
 }

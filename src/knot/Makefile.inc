@@ -212,6 +212,10 @@ libknotd_la_SOURCES = \
 	knot/zone/reverse.h			\
 	knot/zone/semantic-check.c		\
 	knot/zone/semantic-check.h		\
+	knot/zone/notify-ledger.c		\
+	knot/zone/notify-ledger.h		\
+	knot/zone/notify-target.c		\
+	knot/zone/notify-target.h		\
 	knot/zone/serial.c			\
 	knot/zone/serial.h			\
 	knot/zone/skip.c			\

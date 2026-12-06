@@ -8,10 +8,13 @@
 #endif
 
 #include <assert.h>
+#include <errno.h>
 #include <gnutls/x509.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/types.h>   // OpenBSD
 #include <sys/resource.h>
+#include <sys/select.h>
 #include <urcu.h>
 
 #include "libknot/libknot.h"
@@ -28,6 +31,7 @@
 #include "knot/dnssec/kasp/kasp_db.h"
 #include "knot/journal/journal_basic.h"
 #include "knot/server/server.h"
+#include "knot/server/signals.h"
 #include "knot/server/udp-handler.h"
 #include "knot/server/tcp-handler.h"
 #include "knot/updates/acl.h"
@@ -639,6 +643,9 @@ static int init_creds(conf_t *conf, server_t *server)
 		}
 	}
 
+	knot_creds_free(conf->notify_creds);
+	conf->notify_creds = knot_creds_snapshot(server->quic_creds);
+
 	uint8_t pin[128];
 	size_t pin_len = server_cert_pin(server, pin, sizeof(pin));
 	if (pin_len > 0 && (pin_len != prev_pin_len || memcmp(pin, prev_pin, pin_len) != 0)) {
@@ -827,20 +834,20 @@ static int configure_sockets(conf_t *conf, server_t *s)
 	return KNOT_EOK;
 }
 
-static void abort_external(zone_t *zone)
+void server_cancel_control_waits(server_t *server)
 {
-	pthread_mutex_lock(&zone->cu_lock);
-	if (zone->control_update != NULL && (zone->control_update->flags & UPDATE_WFEV)) {
-		knot_sem_post(&zone->control_update->external);
-	}
-	pthread_mutex_unlock(&zone->cu_lock);
-}
+	pthread_mutex_lock(&server->ctl_notify_lock);
+	server->ctl_notify_closed = true;
+	pthread_cond_broadcast(&server->ctl_notify_cond);
+	pthread_mutex_unlock(&server->ctl_notify_lock);
 
-static void server_abort_external_validations(server_t *s)
-{
-	if (s->zone_db != NULL) {
-		knot_zonedb_foreach(s->zone_db, abort_external);
+	pthread_mutex_lock(&server->validation_lock);
+	server->validations_closed = true;
+	ptrnode_t *waiter;
+	WALK_LIST(waiter, server->validations) {
+		knot_sem_post(waiter->d);
 	}
+	pthread_mutex_unlock(&server->validation_lock);
 }
 
 #ifdef ENABLE_REDIS
@@ -1009,14 +1016,57 @@ static void duration_to_str(char res[64], struct timespec *beg)
 	}
 }
 
+int server_sync_timers(server_t *server)
+{
+	knot_zonedb_t *zones = rcu_dereference(server->zone_db);
+	if (zones == NULL) {
+		return KNOT_EOK;
+	}
+	bool force = ATOMIC_XCHG(server->timerdb_resync, false);
+	int ret = zone_timers_write_all(&server->timerdb, zones, force);
+	if (ret != KNOT_EOK) {
+		// Even an ordinary batch may have cleared dirty flags before aborting.
+		ATOMIC_SET(server->timerdb_resync, true);
+	}
+	return ret;
+}
+
 static int timer_db_do_sync(struct dthread *thread)
 {
 	server_t *s = thread->data;
 
-	while (thread->state & ThreadActive) {
+	// Don't lose a reconfigure/stop signal between reading the interval and
+	// going to sleep. dthreads unblocks SIGALRM; pselect restores that mask
+	// atomically for the wait, not while a timer transaction is open.
+	sigset_t alarm, wait_mask;
+	sigemptyset(&alarm);
+	sigaddset(&alarm, SIGALRM);
+	pthread_sigmask(SIG_BLOCK, &alarm, &wait_mask);
+
+	knot_millis_t last_sync = 0;
+	while (!dt_is_cancelled(thread)) {
+		rcu_read_lock();
+		int32_t interval = conf()->cache.db_timer_db_sync;
+		rcu_read_unlock();
+		if (interval <= 0) {
+			break;
+		}
+		// Keep the cadence relative to the last pass. An unrelated reload
+		// neither forces a write nor starts the interval over.
+		knot_millis_t due = last_sync + (knot_millis_t)interval * 1000;
+		knot_millis_t now = knot_millis_now();
+		if (last_sync != 0 && now < due) {
+			struct timespec delay = knot_millis_to_timespec(due - now);
+			if (pselect(0, NULL, NULL, NULL, &delay, &wait_mask) < 0 && errno != EINTR) {
+				log_error("failed to wait for timer DB sync (%s)", knot_strerror(knot_map_errno()));
+				sleep(1);
+			}
+			continue;
+		}
+
 		struct timespec beg = time_now();
 		rcu_read_lock();
-		int ret = zone_timers_write_all(&s->timerdb, s->zone_db);
+		int ret = server_sync_timers(s);
 		rcu_read_unlock();
 		char dur_str[64] = "";
 		duration_to_str(dur_str, &beg);
@@ -1026,14 +1076,10 @@ static int timer_db_do_sync(struct dthread *thread)
 			log_error("failed to update persistent timer DB%s (%s)", dur_str, knot_strerror(ret));
 		}
 
-		if (conf()->cache.db_timer_db_sync <= 0) {
-			break;
-		}
-		/* NOTE the following sleep() may be interrupted by any signal, including
-		   SIGALRM during dt_stop() in case of server_stop() or server_reconfigure(). */
-		sleep(conf()->cache.db_timer_db_sync);
+		last_sync = knot_millis_now();
 	}
 
+	pthread_sigmask(SIG_SETMASK, &wait_mask, NULL);
 	return KNOT_EOK;
 }
 
@@ -1045,6 +1091,11 @@ int server_init(server_t *server, int bg_workers)
 
 	memset(server, 0, sizeof(server_t));
 
+	int ret = conf_pin_notify(conf());
+	if (ret != KNOT_EOK) {
+		return ret;
+	}
+
 	stats_server_walk(STATS_SERVER_INIT);
 
 	if (evsched_init(&server->sched, server) != KNOT_EOK) {
@@ -1052,7 +1103,10 @@ int server_init(server_t *server, int bg_workers)
 	}
 
 	server->workers = worker_pool_create(bg_workers);
-	if (server->workers == NULL) {
+	server->notify_workers = worker_pool_create(bg_workers);
+	if (server->workers == NULL || server->notify_workers == NULL) {
+		worker_pool_destroy(server->notify_workers);
+		worker_pool_destroy(server->workers);
 		evsched_deinit(&server->sched);
 		return KNOT_ENOMEM;
 	}
@@ -1062,6 +1116,7 @@ int server_init(server_t *server, int bg_workers)
 	if (rdb.code == KNOT_EOK) {
 		server->rdb_events = dt_create(1, rdb_listener_run, NULL, server);
 		if (server->rdb_events == NULL) {
+			worker_pool_destroy(server->notify_workers);
 			worker_pool_destroy(server->workers);
 			evsched_deinit(&server->sched);
 			return KNOT_ENOMEM;
@@ -1069,19 +1124,27 @@ int server_init(server_t *server, int bg_workers)
 	}
 #endif // ENABLE_REDIS
 
-	int ret = catalog_update_init(&server->catalog_upd);
+	ret = catalog_update_init(&server->catalog_upd);
 	if (ret != KNOT_EOK) {
 		dt_delete(&server->rdb_events);
+		worker_pool_destroy(server->notify_workers);
 		worker_pool_destroy(server->workers);
 		evsched_deinit(&server->sched);
 		return ret;
 	}
 	ATOMIC_INIT(server->catalog_upd_signal, false);
+	ATOMIC_INIT(server->timerdb_resync, false);
 
 	knot_spin_init(&server->trash_gc.lock);
 	pthread_rwlock_init(&server->ctl_lock, NULL);
-	pthread_mutex_init(&server->ctl_lock_ex, NULL);
+	pthread_rwlock_init(&server->ctl_reload_lock, NULL);
+	pthread_rwlock_init(&server->ctl_zonedb_lock, NULL);
+	pthread_rwlock_init(&server->ctl_worker_lock, NULL);
+	pthread_mutex_init(&server->ctl_notify_lock, NULL);
+	pthread_cond_init(&server->ctl_notify_cond, NULL);
 
+	pthread_mutex_init(&server->validation_lock, NULL);
+	init_list(&server->validations);
 	zone_backups_init(&server->backup_ctxs);
 
 	char *catalog_dir = conf_db(conf(), C_CATALOG_DB);
@@ -1116,12 +1179,13 @@ void server_deinit(server_t *server)
 
 	zone_backups_deinit(&server->backup_ctxs);
 
-	/* Save zone timers. */
-	bool should_sync = (conf()->cache.db_timer_db_sync == TIMER_DB_SYNC_SHUTDOWN ||
-	                    conf()->cache.db_timer_db_sync > 0);
+	// A failed sync may still owe clean snapshots, even in immediate mode.
+	int32_t sync = conf()->cache.db_timer_db_sync;
+	bool should_sync = sync == TIMER_DB_SYNC_SHUTDOWN || sync > 0 ||
+	                   (sync == TIMER_DB_SYNC_IMMEDIATE && ATOMIC_GET(server->timerdb_resync));
 	if (should_sync && server->zone_db != NULL) {
 		struct timespec beg = time_now();
-		int ret = zone_timers_write_all(&server->timerdb, server->zone_db);
+		int ret = server_sync_timers(server);
 		char dur_str[64] = "";
 		duration_to_str(dur_str, &beg);
 		if (ret != KNOT_EOK) {
@@ -1145,6 +1209,7 @@ void server_deinit(server_t *server)
 	knot_zonedb_deep_free(&server->zone_db, true);
 
 	/* Free threads and event handlers. */
+	worker_pool_destroy(server->notify_workers);
 	worker_pool_destroy(server->workers);
 
 	/* Free remaining events. */
@@ -1153,13 +1218,19 @@ void server_deinit(server_t *server)
 	/* Deinit locks. */
 	knot_spin_destroy(&server->trash_gc.lock);
 	pthread_rwlock_destroy(&server->ctl_lock);
-	pthread_mutex_destroy(&server->ctl_lock_ex);
+	pthread_rwlock_destroy(&server->ctl_reload_lock);
+	pthread_rwlock_destroy(&server->ctl_zonedb_lock);
+	pthread_rwlock_destroy(&server->ctl_worker_lock);
+	pthread_cond_destroy(&server->ctl_notify_cond);
+	pthread_mutex_destroy(&server->ctl_notify_lock);
+	pthread_mutex_destroy(&server->validation_lock);
 
 	/* Free catalog zone context. */
 	catalog_update_clear(&server->catalog_upd);
 	catalog_update_deinit(&server->catalog_upd);
 	catalog_deinit(&server->catalog);
 	ATOMIC_DEINIT(server->catalog_upd_signal);
+	ATOMIC_DEINIT(server->timerdb_resync);
 
 	/* Close persistent timers DB. */
 	knot_lmdb_deinit(&server->timerdb);
@@ -1249,6 +1320,10 @@ int server_start_answering(server_t *server)
 	}
 
 	knot_zonedb_foreach(server->zone_db, zone_events_start_answering);
+	pthread_mutex_lock(&server->ctl_notify_lock);
+	server->ctl_notify_ready = true;
+	pthread_cond_broadcast(&server->ctl_notify_cond);
+	pthread_mutex_unlock(&server->ctl_notify_lock);
 
 	return KNOT_EOK;
 }
@@ -1260,7 +1335,15 @@ int server_start(server_t *server, bool answering)
 	}
 
 	/* Start workers. */
-	worker_pool_start(server->workers);
+	int ret = worker_pool_start(server->workers);
+	if (ret == KNOT_EOK) {
+		ret = worker_pool_start(server->notify_workers);
+	}
+	if (ret != KNOT_EOK) {
+		worker_pool_stop(server->workers);
+		worker_pool_stop(server->notify_workers);
+		return ret;
+	}
 
 	/* Start timer DB syncing thread. NOTE ignoring return code including KNOT_EINVAL when disabled (NULL). */
 	dt_start(server->timerdb_sync);
@@ -1290,6 +1373,14 @@ void server_wait(server_t *server)
 	assert(!(server->state & ServerRunning));
 	evsched_join(&server->sched);
 	worker_pool_join(server->workers);
+	worker_pool_join(server->notify_workers);
+	// No more dispatch. Drop the queue nodes once, before individual zones
+	// try to unassign their tasks during destruction.
+	worker_pool_clear(server->workers);
+	worker_pool_clear(server->notify_workers);
+	if (server->zone_db != NULL) {
+		knot_zonedb_foreach(server->zone_db, zone_notify_sync);
+	}
 
 	for (int proto = IO_UDP; proto <= IO_XDP; ++proto) {
 		if (server->handlers[proto].size > 0) {
@@ -1300,7 +1391,7 @@ void server_wait(server_t *server)
 	server->state &= ~ServerAnswering;
 }
 
-static int reload_conf(conf_t *new_conf)
+static int reload_conf(conf_t *new_conf, const char *filename)
 {
 	yp_schema_purge_dynamic(new_conf->schema);
 
@@ -1311,7 +1402,6 @@ static int reload_conf(conf_t *new_conf)
 	}
 
 	/* Re-import config file if specified. */
-	const char *filename = conf()->filename;
 	if (filename != NULL) {
 		log_info("reloading configuration file '%s'", filename);
 
@@ -1560,7 +1650,76 @@ static void warn_server_reconfigure(conf_t *conf, server_t *server)
 	}
 }
 
-int server_reload(server_t *server, reload_t mode)
+struct notify_publication {
+	conf_t *conf;
+	conf_t *previous;
+	knot_zonedb_t *db;
+};
+
+static int notify_catalog_member(const knot_dname_t *member, _unused_ const knot_dname_t *owner,
+                                 const knot_dname_t *catz, _unused_ const char *group, void *ctx)
+{
+	const struct notify_publication *pub = ctx;
+	if (trie_get_try(pub->conf->io.zones, catz, knot_dname_size(catz)) != NULL) {
+		zone_t *zone = knot_zonedb_find(pub->db, member);
+		if (zone != NULL) {
+			zone_notify_configured(zone, pub->conf, pub->previous);
+		}
+	}
+	return KNOT_EOK;
+}
+
+static int notify_configured_zone(trie_val_t *val, void *ctx)
+{
+	const struct notify_publication *pub = ctx;
+	zone_notify_configured(*val, pub->conf, pub->previous);
+	return KNOT_EOK;
+}
+
+// Notify owners of a configuration publication, before any drain. The flags
+// scope the walk, not the decision about receipts or inherited timers.
+static void update_notify_config(conf_t *conf, conf_t *previous, knot_zonedb_t *db, bool full)
+{
+	if (db == NULL) {
+		return;
+	}
+	struct notify_publication pub = { conf, previous, db };
+	if (full || (conf->io.flags & (CONF_IO_FNOTIFY_ZONES | CONF_IO_FDIFF_ZONES | CONF_IO_FRLD_ZONES))) {
+		trie_apply(db->trie, notify_configured_zone, &pub);
+	} else if (conf->io.zones != NULL) {
+		bool catalog = false;
+		trie_it_t *changed = trie_it_begin(conf->io.zones);
+		if (changed == NULL) {
+			// Publication already happened. Reconcile conservatively without an iterator.
+			trie_apply(db->trie, notify_configured_zone, &pub);
+			return;
+		}
+		for (; !trie_it_finished(changed); trie_it_next(changed)) {
+			zone_t *zone = knot_zonedb_find(db, trie_it_key(changed, NULL));
+			if (zone != NULL) {
+				zone_notify_configured(zone, conf, previous);
+				catalog |= zone->is_catalog_flag;
+			}
+		}
+		trie_it_free(changed);
+		// Member template selection goes through the catalog, which can be the
+		// only zone named in the commit. Walk membership once, before draining.
+		if (catalog && conf->catalog != NULL && conf->catalog->ro_txn != NULL) {
+			if (catalog_apply(conf->catalog, NULL, notify_catalog_member, &pub, false) != KNOT_EOK) {
+				trie_apply(db->trie, notify_configured_zone, &pub);
+			}
+		}
+	}
+}
+
+static int reconfigure(conf_t *conf, server_t *server, const char *timer_dir, bool sync_changed);
+
+bool server_reload_drains_zones(reload_t mode, yp_flag_t flags)
+{
+	return mode == RELOAD_FULL || !(flags & CONF_IO_FACTIVE) || (flags & (CONF_IO_FRLD_ZONES | CONF_IO_FRLD_ZONE));
+}
+
+int server_reload(server_t *server, reload_t mode, bool unlock_drain)
 {
 	if (server == NULL) {
 		return KNOT_EINVAL;
@@ -1580,31 +1739,34 @@ int server_reload(server_t *server, reload_t mode)
 	if (ret != KNOT_EOK) {
 		log_error("failed to initialize configuration (%s)",
 		          knot_strerror(ret));
-		systemd_ready_notify();
-		return ret;
+		goto failed;
 	}
 
 	yp_flag_t flags = conf()->io.flags;
-	bool full = !(flags & CONF_IO_FACTIVE);
+	bool full = mode == RELOAD_FULL || !(flags & CONF_IO_FACTIVE);
 	bool reuse_modules = !full && !(flags & CONF_IO_FRLD_MOD);
 
 	/* Reload configuration and modules if full reload or a module change. */
-	if (full || !reuse_modules) {
-		ret = reload_conf(new_conf);
+	if (!reuse_modules) {
+		// Even a full reconciliation of a control commit must read the
+		// committed database, not re-import a possibly different file.
+		ret = reload_conf(new_conf, mode == RELOAD_FULL ? conf()->filename : NULL);
 		if (ret != KNOT_EOK) {
-			conf_free(new_conf);
-			systemd_ready_notify();
-			return ret;
+			goto failed;
 		}
+	}
 
+	ret = conf_pin_notify(new_conf);
+	if (ret != KNOT_EOK) {
+		log_error("failed to pin configuration for NOTIFY (%s)", knot_strerror(ret));
+		goto failed;
+	}
+	if (!reuse_modules) {
 		ret = conf_activate_modules(new_conf, server, NULL, new_conf->query_modules,
 		                            &new_conf->query_plan);
 		if (ret != KNOT_EOK) {
-			conf_free(new_conf);
-			systemd_ready_notify();
-			return ret;
+			goto failed;
 		}
-
 		stats_server_walk(STATS_SERVER_RESET);
 	}
 
@@ -1616,6 +1778,30 @@ int server_reload(server_t *server, reload_t mode)
 		upd_flags |= CONF_UPD_FMODULES;
 	}
 
+	bool reconfigure_server = full || (flags & CONF_IO_FRLD_SRV);
+	char *timer_dir = reconfigure_server ? conf_db(new_conf, C_TIMER_DB) : NULL;
+	if (reconfigure_server && timer_dir == NULL) {
+		ret = KNOT_ENOMEM;
+		goto failed;
+	}
+
+	// Bind the credentials actually installed (not their configured paths) to
+	// the publication. A failed rotation leaves the old client snapshot in use.
+	if (reconfigure_server && (server->quic_active || server->tls_active)) {
+		ret = init_creds(new_conf, server);
+		if (ret != KNOT_EOK) {
+			log_error("failed to reconfigure server credentials (%s)", knot_strerror(ret));
+		}
+	}
+	bool shared_policy = full || new_conf->notify_creds != conf()->notify_creds;
+
+	// The old DB belongs to the old recipients. Stop snapshot writes before
+	// any worker can see the new policy, not merely during the config walk.
+	bool moving_timers = timer_dir != NULL && strcmp(timer_dir, server->timerdb.path) != 0;
+	if (moving_timers) {
+		zone_timers_set_snapshot_mode(&server->timerdb, TIMER_SNAPSHOTS_PAUSED);
+	}
+
 	/* Update to the new config. */
 	conf_t *old_conf = conf_update(new_conf, upd_flags);
 
@@ -1623,13 +1809,25 @@ int server_reload(server_t *server, reload_t mode)
 	if (full || (flags & CONF_IO_FRLD_LOG)) {
 		log_reconfigure(conf());
 	}
-	if (full || (flags & CONF_IO_FRLD_SRV)) {
-		(void)server_reconfigure(conf(), server);
+	// Reconcile before selecting a new timer DB: even its first snapshot must
+	// reflect the published recipients, whether written by the move or a worker.
+	if (shared_policy || (flags & (CONF_IO_FNOTIFY_ZONE | CONF_IO_FNOTIFY_ZONES |
+	                               CONF_IO_FRLD_ZONE | CONF_IO_FRLD_ZONES))) {
+		update_notify_config(conf(), old_conf, server->zone_db, shared_policy);
+	}
+	if (reconfigure_server) {
+		bool sync_changed = old_conf->cache.db_timer_db_sync != conf()->cache.db_timer_db_sync;
+		(void)reconfigure(conf(), server, timer_dir, sync_changed);
+		free(timer_dir);
 		warn_server_reconfigure(conf(), server);
 		stats_reconfigure(conf(), server);
 	}
-	if (full || (flags & (CONF_IO_FRLD_ZONES | CONF_IO_FRLD_ZONE))) {
-		server_update_zones(server, mode, false);
+	if (server_reload_drains_zones(mode, flags)) {
+		server_update_zones(server, full ? RELOAD_FULL : mode,
+		                    unlock_drain ? ZONE_RELOAD_UNLOCK_FULL : ZONE_RELOAD_SERIALIZED);
+	}
+	if (moving_timers) {
+		zone_timers_set_snapshot_mode(&server->timerdb, TIMER_SNAPSHOTS_ALL);
 	}
 
 	/* Free old config needed for module unload in zone reload. */
@@ -1648,6 +1846,10 @@ int server_reload(server_t *server, reload_t mode)
 	systemd_ready_notify();
 
 	return KNOT_EOK;
+failed:
+	conf_free(new_conf);
+	systemd_ready_notify();
+	return ret;
 }
 
 void server_stop(server_t *server)
@@ -1676,8 +1878,9 @@ void server_stop(server_t *server)
 	dt_stop(server->timerdb_sync);
 	dt_join(server->timerdb_sync);
 	/* Interrupt background workers. */
-	server_abort_external_validations(server);
+	server_cancel_control_waits(server);
 	worker_pool_stop(server->workers);
+	worker_pool_stop(server->notify_workers);
 
 	/* Clear 'running' flag. */
 	server->state &= ~ServerRunning;
@@ -1741,28 +1944,52 @@ static int reconfigure_kasp_db(conf_t *conf, server_t *server)
 	return KNOT_EOK; // not "ret"
 }
 
-static int reconfigure_timer_db(conf_t *conf, server_t *server)
+static int reconfigure_timer_db(conf_t *conf, server_t *server, const char *timer_dir, bool sync_changed)
 {
-	char *timer_dir = conf_db(conf, C_TIMER_DB);
 	conf_val_t timer_size = conf_db_param(conf, C_TIMER_DB_MAX_SIZE);
-	int ret = knot_lmdb_reconfigure(&server->timerdb, timer_dir, conf_int(&timer_size), 0);
-	free(timer_dir);
-	if (ret != KNOT_EOK) {
-		return ret;
+	if (timer_dir == NULL) {
+		return KNOT_ENOMEM;
 	}
-
-	bool should_sync = (conf->cache.db_timer_db_sync > 0);
-	bool exists_sync = (server->timerdb_sync != NULL);
-	if (should_sync && !exists_sync) {
+	bool periodic = conf->cache.db_timer_db_sync > 0;
+	if (!periodic && server->timerdb_sync != NULL) {
+		// A final batch using the old policy must not write the new destination.
+		dt_stop(server->timerdb_sync);
+		dt_join(server->timerdb_sync);
+		dt_delete(&server->timerdb_sync);
+	}
+	bool moved = strcmp(server->timerdb.path, timer_dir) != 0;
+	int ret = knot_lmdb_reconfigure(&server->timerdb, timer_dir, conf_int(&timer_size), 0);
+	if (moved) {
+		zone_timers_set_snapshot_mode(&server->timerdb, TIMER_SNAPSHOTS_CONFIGURED);
+		ATOMIC_SET(server->timerdb_resync, true);
+	}
+	// Even if the destination failed to open, run the periodic writer so
+	// its next pass can retry the pending copy without another reload.
+	if (periodic && server->timerdb_sync == NULL) {
 		server->timerdb_sync = dt_create(1, timer_db_do_sync, NULL, server);
 		if (server->timerdb_sync == NULL) {
 			return KNOT_ENOMEM;
 		}
-	} else if (!should_sync && exists_sync) {
-		dt_stop(server->timerdb_sync);
-		dt_join(server->timerdb_sync);
+	}
+	if (periodic && (server->state & ServerRunning)) {
+		dthread_t *thread = server->timerdb_sync->threads[0];
+		int start = (thread->state & ThreadActive) ? dt_signalize(thread, SIGALRM)
+		                                          : dt_start(server->timerdb_sync);
+		if (ret == KNOT_EOK) {
+			ret = start;
+		}
+	}
+	if (ret != KNOT_EOK) {
+		return ret;
 	}
 
+	// A path change isn't a restore: carry the zones' published snapshots to
+	// the new destination, at the configured sync point, not their private transactions.
+	// Entering immediate is also a sync point for dirty snapshots left
+	// by the previous mode, even when the destination did not move.
+	if (conf->cache.db_timer_db_sync == TIMER_DB_SYNC_IMMEDIATE && (sync_changed || ATOMIC_GET(server->timerdb_resync))) {
+		ret = server_sync_timers(server);
+	}
 	return ret;
 }
 
@@ -1872,12 +2099,8 @@ static int reconfigure_remote_pool(conf_t *conf, server_t *server)
 	return KNOT_EOK;
 }
 
-int server_reconfigure(conf_t *conf, server_t *server)
+static int reconfigure(conf_t *conf, server_t *server, const char *timer_dir, bool sync_changed)
 {
-	if (conf == NULL || server == NULL) {
-		return KNOT_EINVAL;
-	}
-
 	int ret;
 
 	/* First reconfiguration. */
@@ -1908,13 +2131,6 @@ int server_reconfigure(conf_t *conf, server_t *server)
 		if (conf_lmdb_readers(conf) > CONF_MAX_DB_READERS) {
 			log_warning("config, exceeded number of database readers");
 		}
-	} else {
-		/* Reconfigure QUIC/TLS credentials. */
-		if ((server->quic_active || server->tls_active) &&
-		    (ret = init_creds(conf, server)) != KNOT_EOK) {
-			log_error("failed to reconfigure server credentials (%s)",
-			          knot_strerror(ret));
-		}
 	}
 
 	/* Reconfigure journal DB. */
@@ -1930,7 +2146,7 @@ int server_reconfigure(conf_t *conf, server_t *server)
 	}
 
 	/* Reconfigure Timer DB. */
-	if ((ret = reconfigure_timer_db(conf, server)) != KNOT_EOK) {
+	if ((ret = reconfigure_timer_db(conf, server, timer_dir, sync_changed)) != KNOT_EOK) {
 		log_error("failed to reconfigure timer DB (%s)",
 		          knot_strerror(ret));
 	}
@@ -1944,7 +2160,18 @@ int server_reconfigure(conf_t *conf, server_t *server)
 	return KNOT_EOK;
 }
 
-void server_update_zones(server_t *server, reload_t mode, bool ctl_lock)
+int server_reconfigure(conf_t *conf, server_t *server)
+{
+	if (conf == NULL || server == NULL) {
+		return KNOT_EINVAL;
+	}
+	char *timer_dir = conf_db(conf, C_TIMER_DB);
+	int ret = reconfigure(conf, server, timer_dir, false);
+	free(timer_dir);
+	return ret;
+}
+
+void server_update_zones(server_t *server, reload_t mode, zone_reload_lock_t locking)
 {
 	if (server == NULL) {
 		return;
@@ -1953,7 +2180,8 @@ void server_update_zones(server_t *server, reload_t mode, bool ctl_lock)
 	/* Prevent emitting of new zone events. */
 	if (server->zone_db) {
 		rcu_read_lock();
-		knot_zonedb_foreach(server->zone_db, zone_events_freeze);
+		knot_zonedb_foreach(server->zone_db, zone_events_freeze,
+		                    mode == RELOAD_CATALOG ? ZONE_EVENTS_CATALOG_DRAIN : ZONE_EVENTS_FROZEN);
 		rcu_read_unlock();
 	}
 
@@ -1961,16 +2189,42 @@ void server_update_zones(server_t *server, reload_t mode, bool ctl_lock)
 	log_debug("suspending zone events");
 	evsched_pause(&server->sched);
 	server->state |= ServerShutting;
-	worker_pool_wait(server->workers);
+	if (locking != ZONE_RELOAD_SERIALIZED) {
+		// ctl_reload_lock excludes replacement. Drop the full reload's other
+		// locks so control can still approve or abort a blocked worker.
+		if (locking == ZONE_RELOAD_UNLOCK_FULL) {
+			pthread_rwlock_unlock(&server->ctl_lock);
+			pthread_rwlock_unlock(&server->ctl_zonedb_lock);
+		}
+		// The signal handler only sets a flag. Check it even when a
+		// validator with an unlimited deadline never wakes the pool.
+		for (;;) {
+			if (signals_req_stop) {
+				server_cancel_control_waits(server);
+				worker_pool_wait(server->workers);
+				break;
+			}
+			struct timespec until = time_now_opt(CLOCK_REALTIME, 200);
+			if (worker_pool_wait_until(server->workers, &until)) {
+				break;
+			}
+		}
+	} else {
+		worker_pool_wait(server->workers);
+	}
+	worker_pool_wait(server->notify_workers);
 	log_debug("suspended zone events");
 
-	/* Reload zone database and free old zones. */
-	if (ctl_lock) {
+	/* Take the membership lock only after the drain. A named batch can
+	 * still pin the old DB to inspect zones or release a blocked worker. */
+	if (locking != ZONE_RELOAD_SERIALIZED) {
+		pthread_rwlock_wrlock(&server->ctl_zonedb_lock);
 		pthread_rwlock_wrlock(&server->ctl_lock);
 	}
 	zonedb_reload(conf(), server, mode);
-	if (ctl_lock) {
+	if (locking == ZONE_RELOAD_SIGNAL_ZONES) {
 		pthread_rwlock_unlock(&server->ctl_lock);
+		pthread_rwlock_unlock(&server->ctl_zonedb_lock);
 	}
 
 	/* Trim extra heap. */

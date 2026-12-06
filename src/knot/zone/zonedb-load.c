@@ -73,14 +73,19 @@ static void replan_events(conf_t *conf, zone_t *zone, zone_t *old_zone, bool con
 		}
 	}
 
-	zone->events.ufrozen = old_zone->events.ufrozen;
+	zone_notify_retain_targets(conf, old_zone);
+	zone->notify_ledger = old_zone->notify_ledger;
+	old_zone->notify_ledger = (notify_ledger_t){ 0 };
+	zone->notify_state = old_zone->notify_state;
+	zone->notify_serial = old_zone->notify_serial;
+	zone->notify_retry_serial = old_zone->notify_retry_serial;
+	zone->delivery = old_zone->delivery;
+	old_zone->delivery = NULL;
+	zone_events_replan_notify(zone, old_zone);
 	if ((zone_file_updated(conf, old_zone, zone->name) || conf_updated) && !zone_expired(zone)) {
-		zone_notifailed_clear(zone);
 		replan_load_updated(zone, old_zone);
 	} else {
 		zone->zonefile = old_zone->zonefile;
-		memcpy(&zone->notifailed, &old_zone->notifailed, sizeof(zone->notifailed));
-		memset(&old_zone->notifailed, 0, sizeof(zone->notifailed));
 		replan_load_current(conf, zone, old_zone);
 	}
 }
@@ -104,7 +109,7 @@ static int configure_catalog(conf_t *conf, zone_t *zone, server_t *server)
 			zone->timers->catalog_member = time(NULL);
 			zone->timers->flags |= TIMERS_MODIFIED;
 			ret = zone_timers_write(&zone->server->timerdb, zone->name,
-			                        zone->timers, false);
+			                        zone->timers, TIMERS_WRITE_DIRTY);
 			if (ret != KNOT_EOK) {
 				log_zone_error(zone->name, "failed to initialize catalog member zone (%s)",
 				               knot_strerror(ret));
@@ -155,10 +160,11 @@ static zone_t *create_zone_reload(conf_t *conf, const knot_dname_t *name,
 	}
 
 	zone->started = old_zone->started;
-	zone->contents = old_zone->contents;
+	zone->events.ufrozen = old_zone->events.ufrozen;
 	zone_set_flag(zone, zone_get_flag(old_zone, ~0, false));
 
-	memcpy(zone->timers, old_zone->timers, sizeof(*zone->timers));
+	zone_notify_sync(old_zone);
+	zone_timers_snapshot(old_zone, zone->timers);
 	zone_timers_sanitize(conf, zone);
 
 	if (old_zone->control_update != NULL) {
@@ -167,13 +173,14 @@ static zone_t *create_zone_reload(conf_t *conf, const knot_dname_t *name,
 	}
 
 	zone->cat_members = old_zone->cat_members;
-	old_zone->cat_members = NULL;
-
 	if (configure_catalog(conf, zone, server) != KNOT_EOK) {
+		zone->cat_members = NULL; // The old zone still owns its catalog updates.
 		zone_free(&zone);
 		return NULL;
 	}
 
+	old_zone->cat_members = NULL;
+	zone->contents = old_zone->contents;
 	return zone;
 }
 
@@ -191,6 +198,20 @@ static zone_t *create_zone_new(conf_t *conf, const knot_dname_t *name,
 		               knot_strerror(ret));
 		zone_free(&zone);
 		return NULL;
+	}
+
+	// A live addition has no prior zone to verify who received the saved serial.
+	// In immediate mode a restart during the first load must see the cleared receipt.
+	if (server->zone_db != NULL && (zone->timers->flags & LAST_NOTIFIED_SERIAL_VALID)) {
+		zone->timers->flags &= ~LAST_NOTIFIED_SERIAL_VALID;
+		zone->timers->flags |= TIMERS_MODIFIED;
+		if (conf->cache.db_timer_db_sync == TIMER_DB_SYNC_IMMEDIATE) {
+			ret = zone_timers_write(&server->timerdb, name, zone->timers, TIMERS_WRITE_DIRTY);
+			if (ret != KNOT_EOK) {
+				ATOMIC_SET(server->timerdb_resync, true);
+				log_zone_error(name, "failed to update persistent timer DB (%s)", knot_strerror(ret));
+			}
+		}
 	}
 
 	zone_timers_sanitize(conf, zone);
@@ -242,14 +263,14 @@ static zone_t *create_zone(conf_t *conf, const knot_dname_t *name, server_t *ser
 	return z;
 }
 
-static zone_contents_t *zone_expire(conf_t *conf, zone_t *zone, bool zonedb_cow)
+static zone_contents_t *zone_expire(zone_t *zone, bool zonedb_cow)
 {
 	if (!zonedb_cow) {
 		zone_timers_begin(zone);
 		zone->timers->next_expire = time(NULL);
 		zone->timers->next_refresh = zone->timers->next_expire;
 		zone->timers->flags |= TIMERS_MODIFIED;
-		zone_timers_commit(conf, zone);
+		zone_timers_commit(zone, false);
 	}
 	return zone_switch_contents(zone, NULL);
 }
@@ -257,12 +278,13 @@ static zone_contents_t *zone_expire(conf_t *conf, zone_t *zone, bool zonedb_cow)
 static void zone_purge(conf_t *conf, zone_t *zone, list_t *expired_contents)
 {
 	if (zone != NULL) {
+		zone_events_purge_notify(zone);
 		zone_timers_begin(zone);
 		(void)selective_zone_purge(conf, zone, PURGE_ZONE_ALL);
-		zone_timers_commit(conf, zone);
+		zone_timers_commit(zone, false);
 
 		knot_sem_wait(&zone->cow_lock);
-		ptrlist_add(expired_contents, zone_expire(conf, zone, false), NULL);
+		ptrlist_add(expired_contents, zone_expire(zone, false), NULL);
 		knot_sem_post(&zone->cow_lock);
 	}
 }
@@ -655,15 +677,27 @@ static knot_zonedb_t *create_zonedb_commit(conf_t *conf, server_t *server)
 	return db_new;
 }
 
-static knot_zonedb_t *create_zonedb_catalog(conf_t *conf, server_t *server,
-                                            list_t *expired_contents)
+struct catalog_notify_change {
+	knot_zonedb_t *zones;
+	conf_t *previous, *current;
+};
+
+static int reconcile_member(trie_val_t *val, void *ctx)
+{
+	const catalog_upd_val_t *upd = *val;
+	const struct catalog_notify_change *change = ctx;
+	if (upd->type == CAT_UPD_PROP || upd->type == CAT_UPD_MINOR) {
+		zone_t *zone = knot_zonedb_find(change->zones, upd->member);
+		if (zone != NULL) {
+			zone_notify_configured(zone, change->current, change->previous);
+		}
+	}
+	return KNOT_EOK;
+}
+
+static int commit_catalog(conf_t *conf, server_t *server, list_t *expired_contents)
 {
 	knot_zonedb_t *db_old = server->zone_db;
-	assert(db_old); // At least a catalog zone must be present.
-	knot_zonedb_t *db_new = knot_zonedb_cow(db_old);
-	if (db_new == NULL) {
-		return NULL;
-	}
 
 	/* Purge decataloged zones before commit - when configuration is available. */
 	catalog_it_t *cat_it = catalog_it_begin(&server->catalog_upd);
@@ -676,16 +710,44 @@ static knot_zonedb_t *create_zonedb_catalog(conf_t *conf, server_t *server,
 	}
 	catalog_it_free(cat_it);
 
+	// Preserve the old template selection, not just the configuration (which
+	// points to the live catalog). The old read transaction stays open until
+	// catalog_commit_cleanup(), after the replacement zones are installed.
+	catalog_t prior_catalog = { .ro_txn = server->catalog.ro_txn };
+	conf_t prior_policy = { .api = conf->api, .db = conf->db, .schema = conf->schema,
+	                        .read_txn = conf->read_txn, .cache = conf->cache,
+	                        .notify_creds = conf->notify_creds, .catalog = &prior_catalog };
+
 	/* Commit catalog changes. The operation must succeed for reload to finish. */
 	int ret = catalog_update_commit(&server->catalog_upd, &server->catalog);
 	if (ret != KNOT_EOK) {
 		log_error("catalog, failed to apply changes (%s)", knot_strerror(ret));
+		return ret;
+	}
+
+	// The new catalog read transaction can select a different template for a
+	// surviving member without a conf-commit. Reconcile its old ledger before
+	// taking the timer snapshot for the replacement. A new identity is purged.
+	struct catalog_notify_change change = { db_old, &prior_policy, conf };
+	return trie_apply(server->catalog_upd.upd, reconcile_member, &change);
+}
+
+static knot_zonedb_t *create_zonedb_catalog(conf_t *conf, server_t *server,
+                                            list_t *expired_contents)
+{
+	knot_zonedb_t *db_old = server->zone_db;
+	assert(db_old); // At least a catalog zone must be present.
+	knot_zonedb_t *db_new = knot_zonedb_cow(db_old);
+	if (db_new == NULL) {
+		return NULL;
+	}
+	if (commit_catalog(conf, server, expired_contents) != KNOT_EOK) {
 		trie_cow_rollback(db_new->cow, NULL, NULL);
 		return NULL;
 	}
 
 	/* Add new members (cannot be catalogs) in the catalog update. */
-	cat_it = catalog_it_begin(&server->catalog_upd);
+	catalog_it_t *cat_it = catalog_it_begin(&server->catalog_upd);
 	for (; !catalog_it_finished(cat_it); catalog_it_next(cat_it)) {
 		catalog_upd_val_t *upd = catalog_it_val(cat_it);
 		switch (upd->type) {
@@ -741,21 +803,8 @@ static knot_zonedb_t *create_zonedb_full(conf_t *conf, server_t *server,
 		return NULL;
 	}
 
-	/* Purge decataloged zones before commit - when configuration is available. */
-	catalog_it_t *cat_it = catalog_it_begin(&server->catalog_upd);
-	for (; !catalog_it_finished(cat_it); catalog_it_next(cat_it)) {
-		catalog_upd_val_t *upd = catalog_it_val(cat_it);
-		if (upd->type == CAT_UPD_REM) {
-			zone_t *zone = knot_zonedb_find(db_old, upd->member);
-			zone_purge(conf, zone, expired_contents);
-		}
-	}
-	catalog_it_free(cat_it);
-
-	/* Commit catalog changes. The operation must succeed for reload to finish. */
-	int ret = catalog_update_commit(&server->catalog_upd, &server->catalog);
+	int ret = commit_catalog(conf, server, expired_contents);
 	if (ret != KNOT_EOK) {
-		log_error("catalog, failed to apply changes (%s)", knot_strerror(ret));
 		knot_zonedb_deep_free(&db_new, false);
 		return NULL;
 	}
@@ -788,7 +837,7 @@ static knot_zonedb_t *create_zonedb_full(conf_t *conf, server_t *server,
 	}
 
 	/* Add new catalog member zones. */
-	cat_it = catalog_it_begin(&server->catalog_upd);
+	catalog_it_t *cat_it = catalog_it_begin(&server->catalog_upd);
 	for (; !catalog_it_finished(cat_it); catalog_it_next(cat_it)) {
 		catalog_upd_val_t *val = catalog_it_val(cat_it);
 		zone_t *zone = add_member_zone(val, db_new, server, conf);
@@ -869,6 +918,8 @@ static void remove_old_zonedb_commit(conf_t *conf, knot_zonedb_t *db_old, server
 					/* Reload reused zone. */
 					replan_events(conf, new_zone, zone, true);
 					zone->contents = NULL;
+				} else {
+					zone_notify_sync(zone);
 				}
 				zone_free(&zone); // Frees also a removed zone.
 			}
@@ -883,7 +934,10 @@ static void remove_old_zonedb_commit(conf_t *conf, knot_zonedb_t *db_old, server
 				continue;
 			} else if (type & CONF_IO_TUNSET) {
 				zone_t *zone = knot_zonedb_find(db_old, name);
-				zone_free(&zone);
+				if (zone != NULL) {
+					zone_notify_sync(zone);
+					zone_free(&zone);
+				}
 			} else if ((type & CONF_IO_TCHANGE) && (cat || reverse)) {
 				zone_t *zone = knot_zonedb_find(db_old, name);
 				zone_t *new_zone = knot_zonedb_find(db_new, name);
@@ -893,7 +947,7 @@ static void remove_old_zonedb_commit(conf_t *conf, knot_zonedb_t *db_old, server
 				zone->contents = NULL;
 				zone_free(&zone);
 			} else if (!reload_zones && (type & CONF_IO_TRELOAD)) {
-				int ret = zone_reload_modules(conf, server, name);
+				int ret = zone_reload_modules(conf, server, name, false);
 				if (ret != KNOT_EOK) {
 					log_zone_error(name, "failed to reload (%s)",
 					               knot_strerror(ret));
@@ -910,7 +964,7 @@ static void remove_old_zonedb_commit(conf_t *conf, knot_zonedb_t *db_old, server
 			if (knot_dname_store(name, ((zone_t *)knot_zonedb_iter_val(db_it))->name) == 0) {
 				continue;
 			}
-			int ret = zone_reload_modules(conf, server, name);
+			int ret = zone_reload_modules(conf, server, name, false);
 			if (ret != KNOT_EOK) {
 				log_zone_error(name, "failed to reload (%s)",
 				               knot_strerror(ret));
@@ -945,7 +999,7 @@ static void remove_old_zonedb_catalog(conf_t *conf, knot_zonedb_t *db_old, serve
 			break;
 		case CAT_UPD_UNIQ:
 		case CAT_UPD_PROP:
-			; int ret = zone_reload_modules(conf, server, upd->member);
+			; int ret = zone_reload_modules(conf, server, upd->member, false);
 			if (ret != KNOT_EOK) {
 				log_zone_error(upd->member, "failed to reload (%s)",
 				               knot_strerror(ret));
@@ -982,6 +1036,8 @@ static void remove_old_zonedb_full(conf_t *conf, knot_zonedb_t *db_old, server_t
 				/* Reload reused zone. */
 				replan_events(conf, new_zone, zone, false);
 				zone->contents = NULL;
+			} else {
+				zone_notify_sync(zone);
 			}
 		}
 		knot_zonedb_iter_free(db_it);
@@ -1064,7 +1120,7 @@ void zonedb_reload(conf_t *conf, server_t *server, reload_t mode)
 	remove_old_zonedb(conf, db_old, server, mode);
 }
 
-int zone_reload_modules(conf_t *conf, server_t *server, const knot_dname_t *zone_name)
+int zone_reload_modules(conf_t *conf, server_t *server, const knot_dname_t *zone_name, bool from_ctl)
 {
 	zone_t **zone = knot_zonedb_find_ptr(server->zone_db, zone_name);
 	if (zone == NULL) {
@@ -1072,28 +1128,59 @@ int zone_reload_modules(conf_t *conf, server_t *server, const knot_dname_t *zone
 	}
 	assert(knot_dname_is_equal((*zone)->name, zone_name));
 
-	zone_events_freeze_blocking(*zone);
+	zone_events_freeze(*zone, from_ctl ? ZONE_EVENTS_FORCE_RELOAD : ZONE_EVENTS_FROZEN);
+	pthread_mutex_lock(&(*zone)->cu_lock);
+	// Ordinary transactions hold COW until cleared. A pending validator,
+	// however, belongs to the running event that we are about to drain.
+	if (ATOMIC_GET((*zone)->control_state) == ZONE_CONTROL_OPEN && zone_control_abort(*zone)) {
+		log_zone_warning(zone_name, "control transaction aborted");
+	}
+	pthread_mutex_unlock(&(*zone)->cu_lock);
+	if (from_ctl) {
+		// The reload lock keeps this slot in the zone DB. Allow unrelated
+		// commands to run while this zone's events and control callers drain.
+		pthread_mutex_lock(&server->ctl_notify_lock);
+		(*zone)->ctl_reloading = true;
+		pthread_mutex_unlock(&server->ctl_notify_lock);
+		pthread_rwlock_unlock(&server->ctl_lock);
+	}
+	zone_events_wait(*zone);
 	knot_sem_wait(&(*zone)->cow_lock);
+	if (from_ctl) {
+		pthread_rwlock_wrlock(&server->ctl_lock);
+	}
 
+	catalog_update_t *old_members = (*zone)->cat_members;
 	zone_t *newzone = create_zone(conf, zone_name, server, *zone);
+	int ret = KNOT_ENOMEM;
 	if (newzone == NULL) {
 		knot_sem_post(&(*zone)->cow_lock);
-		return KNOT_ENOMEM;
+		goto done;
 	}
 	knot_sem_wait(&newzone->cow_lock);
-	int ret = conf_activate_modules(conf, server, newzone->name,
-	                                &newzone->query_modules,
-	                                &newzone->query_plan);
+	ret = conf_activate_modules(conf, server, newzone->name,
+	                            &newzone->query_modules,
+	                            &newzone->query_plan);
 	if (ret != KNOT_EOK) {
 		log_zone_error(newzone->name, "zone cannot be activated (%s)",
 		               knot_strerror(ret));
+		newzone->contents = NULL;
+		if (old_members != NULL) {
+			(*zone)->cat_members = old_members;
+			newzone->cat_members = NULL;
+		}
 		knot_sem_post(&newzone->cow_lock);
 		knot_sem_post(&(*zone)->cow_lock);
-		newzone->contents = NULL;
 		zone_free(&newzone);
-		return ret;
+		goto done;
 	}
 
+	if (from_ctl) {
+		// The scheduler stays active during a forced reload. Queue incoming
+		// events until the replacement has inherited the old zone's state.
+		zone_events_freeze(newzone, ZONE_EVENTS_FROZEN);
+		newzone->ctl_reloading = true;
+	}
 	upd_reverse(conf, server->zone_db, newzone, *zone);
 
 	zone_t *oldzone = rcu_xchg_pointer(zone, newzone);
@@ -1108,5 +1195,14 @@ int zone_reload_modules(conf_t *conf, server_t *server, const knot_dname_t *zone
 	knot_sem_post(&oldzone->cow_lock);
 	zone_free(&oldzone);
 
-	return KNOT_EOK;
+done:
+	if (from_ctl) {
+		// Resume the replacement after replanning, or the original zone on failure.
+		zone_events_start(*zone);
+		pthread_mutex_lock(&server->ctl_notify_lock);
+		(*zone)->ctl_reloading = false;
+		pthread_cond_broadcast(&server->ctl_notify_cond);
+		pthread_mutex_unlock(&server->ctl_notify_lock);
+	}
+	return ret;
 }

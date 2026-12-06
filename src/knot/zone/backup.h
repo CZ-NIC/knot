@@ -74,9 +74,12 @@ typedef struct zone_backup_ctx {
 	knot_lmdb_db_t bck_journal;         // backup journal DB
 	knot_lmdb_db_t bck_catalog;         // backup catalog DB
 	bool failed;                        // true if an error occurred in processing of any zone
+	bool zone_skipped;                  // set by control on missed admission, checked after all readers finish
 	knot_backup_format_t backup_format; // the backup format version used
 	time_t init_time;                   // time when the current backup operation has started
 	int zone_count;                     // count of backed up zones
+	bool quic_pending;                  // defer restoring the server key until a zone is admitted
+	int quic_result;                    // result of the deferred copy, shared by subsequent targets
 } zone_backup_ctx_t;
 
 typedef struct {

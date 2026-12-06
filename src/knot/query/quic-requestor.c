@@ -17,6 +17,7 @@
 #include "knot/conf/conf.h" // please use this only for tiny stuff like quic-log
 #include "knot/server/handler.h"
 #include "libknot/error.h"
+#include "libknot/quic/session.h"
 
 #define QUIC_BUF_SIZE 4096
 
@@ -34,7 +35,8 @@ typedef union {
 
 static int quic_exchange(knot_quic_conn_t *conn, knot_quic_reply_t *r, int timeout_ms)
 {
-	int fd = (int)(size_t)r->sock, ret, timeout_remain = timeout_ms;
+	knot_request_t *request = r->sock;
+	int ret, timeout_remain = timeout_ms;
 
 	cmsg_tos_t tos = { 0 };
 	struct msghdr msg = {
@@ -57,7 +59,7 @@ static int quic_exchange(knot_quic_conn_t *conn, knot_quic_reply_t *r, int timeo
 
 		r->in_payload->iov_len = QUIC_BUF_SIZE;
 
-		ret = net_msg_recv(fd, &msg, quic_timeout_ms);
+		ret = net_msg_recv(request->fd, &msg, quic_timeout_ms);
 		if (ret == 0 || ret == KNOT_ECONN || ret == KNOT_ETIMEOUT) {
 			ret = knot_quic_handle_expiry(conn);
 		}
@@ -107,7 +109,7 @@ int qr_alloc_reply(struct knot_quic_reply *r)
 
 int qr_send_reply(struct knot_quic_reply *r)
 {
-	int fd = (int)(size_t)r->sock;
+	knot_request_t *request = r->sock;
 
 	cmsg_tos_t tos = {
 		.cmsg.cmsg_len = CMSG_LEN(sizeof(int))
@@ -137,7 +139,7 @@ int qr_send_reply(struct knot_quic_reply *r)
 #endif
 	}
 
-	int ret = net_msg_send(fd, &msg, 0);
+	int ret = net_msg_send(request->fd, &msg, 0, &request->attempted);
 	if (ret < 0) {
 		return ret;
 	} else if (ret == r->out_payload->iov_len) {
@@ -152,15 +154,7 @@ void qr_free_reply(struct knot_quic_reply *r)
 	(void)r;
 }
 
-int knot_qreq_connect(struct knot_quic_reply **out,
-                      int fd,
-                      struct sockaddr_storage *remote,
-                      struct sockaddr_storage *local,
-                      const struct knot_creds *local_creds,
-                      const char *const peer_hostnames[RMT_MAX_PINS],
-                      const uint8_t *const peer_pins[RMT_MAX_PINS],
-                      bool *reused_fd,
-                      int timeout_ms)
+int knot_qreq_connect(knot_request_t *request, bool *reused_fd, int timeout_ms)
 {
 	struct knot_quic_reply *r = calloc(1, sizeof(*r) + 2 * sizeof(struct iovec) +
 	                                      2 * QUIC_BUF_SIZE);
@@ -168,18 +162,18 @@ int knot_qreq_connect(struct knot_quic_reply **out,
 		return KNOT_ENOMEM;
 	}
 
-	r->ip_rem = remote;
-	r->ip_loc = local;
+	r->ip_rem = &request->remote;
+	r->ip_loc = &request->source;
 	r->in_payload = ((void *)r) + sizeof(*r);
 	r->out_payload = ((void *)r->in_payload) + sizeof(*r->in_payload);
 	r->in_payload->iov_base = ((void *)r->out_payload) + sizeof(*r->out_payload);
 	r->out_payload->iov_base = r->in_payload->iov_base + QUIC_BUF_SIZE;
-	r->sock = (void *)(size_t)fd;
+	r->sock = request;
 	r->alloc_reply = qr_alloc_reply;
 	r->send_reply = qr_send_reply;
 	r->free_reply = qr_free_reply;
 
-	struct knot_creds *creds = knot_creds_init_peer(local_creds, peer_hostnames, peer_pins);
+	struct knot_creds *creds = knot_creds_init_peer(request->creds, request->hostnames, request->pins);
 	if (creds == NULL) {
 		free(r);
 		return KNOT_ENOMEM;
@@ -202,23 +196,28 @@ int knot_qreq_connect(struct knot_quic_reply **out,
 	knot_quic_conn_t *conn = NULL;
 	int ret = knot_quic_client(table, (struct sockaddr_in6 *)r->ip_rem,
 	                           (struct sockaddr_in6 *)r->ip_loc, NULL, &conn);
-	r->in_ctx = conn;
 	if (ret != KNOT_EOK) {
-		knot_qreq_close(r, false);
+		knot_quic_table_free(table);
+		knot_creds_free(creds);
+		free(r);
 		return ret;
 	}
+	r->in_ctx = conn;
 
-	(void)net_cmsg_ecn_enable(fd, remote->ss_family);
+	(void)net_cmsg_ecn_enable(request->fd, request->remote.ss_family);
 
 	intptr_t sessticket = CONN_POOL_FD_INVALID;
 	if (reused_fd != NULL) {
-		sessticket = conn_pool_get(global_sessticket_pool, r->ip_loc, r->ip_rem, NULL);
+		sessticket = conn_pool_get_ticket(global_sessticket_pool, r->ip_loc, r->ip_rem,
+		                                  quic_ticket_matches, knot_creds_hash(conn->session_creds));
 	}
 	if (sessticket != CONN_POOL_FD_INVALID) {
 		ret = knot_quic_session_load(conn, (void *)sessticket);
 		log_debug(QUIC_LOG_PREFIX ", loading session %p", (void *)sessticket);
 		if (ret != KNOT_EOK) {
-			global_sessticket_pool->close_cb(sessticket);
+			if (ret == KNOT_EINVAL) { // Incompatible ticket; load didn't consume it.
+				global_sessticket_pool->close_cb(sessticket);
+			}
 			sessticket = CONN_POOL_FD_INVALID;
 		} else {
 			*reused_fd = true;
@@ -228,14 +227,14 @@ int knot_qreq_connect(struct knot_quic_reply **out,
 	struct timespec t_start = time_now(), t_cur;
 	while (!(conn->flags & KNOT_QUIC_CONN_HANDSHAKE_DONE) && sessticket == CONN_POOL_FD_INVALID) {
 		t_cur = time_now();
-		if (time_diff_ms(&t_start, &t_cur) > timeout_ms ||
-		    (ret = quic_exchange(conn, r, timeout_ms)) != KNOT_EOK) {
+		ret = time_diff_ms(&t_start, &t_cur) > timeout_ms ? KNOT_ETIMEOUT : quic_exchange(conn, r, timeout_ms);
+		if (ret != KNOT_EOK) {
 			knot_qreq_close(r, false);
 			return ret;
 		}
 	}
 
-	*out = r;
+	request->quic_ctx = r;
 
 	return KNOT_EOK;
 }

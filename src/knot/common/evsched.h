@@ -24,17 +24,10 @@ struct event;
 /*!
  * \brief Event callback.
  *
- * Pointer to whole event structure is passed to the callback.
- * Callback should return 0 on success and negative integer on error.
- *
- * Example callback:
- * \code
- * void print_callback(event_t *t) {
- *    printf("Callback: %s\n", t->data);
- * }
- * \endcode
+ * Called with the scheduler's heap lock held. Return the next absolute
+ * deadline (seconds), or zero to remove the event from the heap.
  */
-typedef void (*event_cb_t)(struct event *);
+typedef time_t (*event_cb_t)(struct event *);
 
 /*!
  * \brief Event structure.
@@ -109,7 +102,7 @@ void evsched_event_free(event_t *ev);
  * \retval KNOT_EOK on success.
  * \retval KNOT_EINVAL or KNOT_ENOMEM
  */
-int evsched_schedule(event_t *ev, uint32_t dt);
+int evsched_schedule(event_t *ev, uint64_t dt);
 
 /*!
  * \brief Cancel a scheduled event.

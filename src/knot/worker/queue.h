@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include "contrib/ucw/lists.h"
 
 struct task;
@@ -39,12 +40,13 @@ void worker_queue_deinit(worker_queue_t *queue);
 /*!
  * \brief Insert new item into the queue.
  */
-void worker_queue_enqueue(worker_queue_t *queue, worker_task_t *task);
+bool worker_queue_enqueue(worker_queue_t *queue, worker_task_t *task);
 
 /*!
  * \brief Revert insertion of this task to the queue.
+ * \return True if the task was removed.
  */
-void worker_queue_remove(worker_queue_t *queue, worker_task_t *task);
+bool worker_queue_remove(worker_queue_t *queue, worker_task_t *task);
 
 /*!
  * \brief Remove item from the queue.

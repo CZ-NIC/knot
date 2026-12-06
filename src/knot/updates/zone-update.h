@@ -55,6 +55,7 @@ typedef enum {
 	UPDATE_WFEV           = 1 << 11, /*!< Update waiting for external validation. */
 	UPDATE_EVOK           = 1 << 12, /*!< External validation accepted the update. */
 	UPDATE_DIFF_NOSEMCHK  = 1 << 13, /*!< Diff: silently continue without ESEMCHECK if unchanged SOA serial.*/
+	UPDATE_BLOCK_NOTIFY   = 1 << 14, /*!< A transfer suppresses NOTIFY but can update an outstanding retry. */
 } zone_update_flags_t;
 
 /*!

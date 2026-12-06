@@ -25,6 +25,8 @@ struct worker_pool {
 	bool terminating;	/*!< Is the pool terminating? .*/
 	bool suspended;		/*!< Is execution temporarily suspended? .*/
 	int running;		/*!< Number of running threads. */
+	unsigned external;	/*!< Operations that a control dispatcher must not drain. */
+	unsigned local_waiters;	/*!< Waiters to wake when an external operation starts. */
 	worker_queue_t tasks;
 };
 
@@ -124,13 +126,14 @@ void worker_pool_destroy(worker_pool_t *pool)
 	free(pool);
 }
 
-void worker_pool_start(worker_pool_t *pool)
+int worker_pool_start(worker_pool_t *pool)
 {
 	if (!pool) {
-		return;
+		return KNOT_EINVAL;
 	}
 
-	dt_start(pool->threads);
+	int ret = dt_start(pool->threads);
+	return ret > 0 ? knot_map_errno_code(ret) : ret;
 }
 
 void worker_pool_stop(worker_pool_t *pool)
@@ -179,48 +182,87 @@ void worker_pool_join(worker_pool_t *pool)
 	dt_join(pool->threads);
 }
 
-void worker_pool_wait_cb(worker_pool_t *pool, wait_callback_t cb)
+void worker_pool_external(worker_pool_t *pool, bool enter)
 {
-	if (!pool) {
-		return;
-	}
-
 	pthread_mutex_lock(&pool->lock);
-	while (!EMPTY_LIST(pool->tasks.list) || pool->running > 0) {
-		if (cb != NULL) {
-			cb(pool);
+	if (enter) {
+		if (pool->external++ == 0 && pool->local_waiters > 0) {
+			pthread_cond_broadcast(&pool->wake);
 		}
-		pthread_cond_wait(&pool->wake, &pool->lock);
+	} else {
+		assert(pool->external > 0);
+		pool->external--;
 	}
 	pthread_mutex_unlock(&pool->lock);
+}
+
+static bool wait_idle(worker_pool_t *pool, const struct timespec *deadline, bool local_only)
+{
+	if (!pool) {
+		return true;
+	}
+
+	bool idle = true;
+	pthread_mutex_lock(&pool->lock);
+	pool->local_waiters += local_only;
+	while (!EMPTY_LIST(pool->tasks.list) || pool->running > 0) {
+		if (local_only && (pool->external || pool->terminating || pool->suspended)) {
+			idle = false;
+			break;
+		}
+		if (deadline == NULL) {
+			pthread_cond_wait(&pool->wake, &pool->lock);
+		} else if (pthread_cond_timedwait(&pool->wake, &pool->lock, deadline) != 0) {
+			idle = false;
+			break;
+		}
+	}
+	pool->local_waiters -= local_only;
+	pthread_mutex_unlock(&pool->lock);
+	return idle;
+}
+
+bool worker_pool_wait_local(worker_pool_t *pool, const struct timespec *deadline)
+{
+	return wait_idle(pool, deadline, true);
+}
+
+bool worker_pool_wait_until(worker_pool_t *pool, const struct timespec *deadline)
+{
+	return wait_idle(pool, deadline, false);
 }
 
 void worker_pool_wait(worker_pool_t *pool)
 {
-	worker_pool_wait_cb(pool, NULL);
+	(void)worker_pool_wait_until(pool, NULL);
 }
 
-void worker_pool_assign(worker_pool_t *pool, struct task *task)
+bool worker_pool_assign(worker_pool_t *pool, struct task *task)
 {
 	if (!pool || !task) {
-		return;
+		return false;
 	}
 
 	pthread_mutex_lock(&pool->lock);
-	worker_queue_enqueue(&pool->tasks, task);
+	bool queued = worker_queue_enqueue(&pool->tasks, task);
 	pthread_cond_signal(&pool->wake);
 	pthread_mutex_unlock(&pool->lock);
+	return queued;
 }
 
-void worker_pool_unassign(worker_pool_t *pool, struct task *task)
+bool worker_pool_unassign(worker_pool_t *pool, struct task *task)
 {
 	if (!pool || !task) {
-		return;
+		return false;
 	}
 
 	pthread_mutex_lock(&pool->lock);
-	worker_queue_remove(&pool->tasks, task);
+	bool removed = worker_queue_remove(&pool->tasks, task);
+	if (removed && EMPTY_LIST(pool->tasks.list)) {
+		pthread_cond_broadcast(&pool->wake);
+	}
 	pthread_mutex_unlock(&pool->lock);
+	return removed;
 }
 
 void worker_pool_clear(worker_pool_t *pool)

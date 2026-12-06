@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <string.h>
 #include "libknot/mm_ctx.h"
 
@@ -71,7 +72,7 @@ typedef struct ptrnode {
 ptrnode_t *ptrlist_add(list_t *, void *, knot_mm_t *);
 void ptrlist_free(list_t *, knot_mm_t *);
 void ptrlist_rem(ptrnode_t *node, knot_mm_t *mm);
-void ptrlist_find_rem(list_t *list, void *val, knot_mm_t *mm);
+bool ptrlist_find_rem(list_t *list, void *val, knot_mm_t *mm);
 void ptrlist_deep_free(list_t *, knot_mm_t *);
 
 typedef void (*ptrlist_free_cb)(void *);
