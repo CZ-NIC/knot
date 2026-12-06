@@ -49,10 +49,17 @@ const char *knot_tls_priority(bool tls12)
 #define TLS_COMPAT      ""
 #endif
 
+#if HAVE_MLDSA44
+#define PQ_GROUPS       "+GROUP-X25519-MLKEM768:+GROUP-SECP256R1-MLKEM768:" \
+                        "+GROUP-SECP384R1-MLKEM1024:"
+#else
+#define PQ_GROUPS       ""
+#endif
+
 #define COMMON_PRIORITY "-VERS-ALL:+VERS-TLS1.3:" \
                         TLS_COMPAT \
-                        "-GROUP-ALL:+GROUP-X25519:+GROUP-SECP256R1:" \
-                                   "+GROUP-SECP384R1:+GROUP-SECP521R1"
+                        "-GROUP-ALL:" PQ_GROUPS "+GROUP-X25519:+GROUP-SECP256R1:" \
+                                    "+GROUP-SECP384R1:+GROUP-SECP521R1"
 #define TLS12           ":+VERS-TLS1.2"
 
 	return tls12 ? COMMON_PRIORITY TLS12 : COMMON_PRIORITY;
