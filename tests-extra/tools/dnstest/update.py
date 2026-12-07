@@ -8,6 +8,8 @@ import threading
 
 from dnstest.utils import *
 from dnstest.knsupdate import Knsupdate
+# Initializes global random generator
+import dnstest.random
 
 def dnstest_update_try_send(update, noexcept):
     if noexcept:

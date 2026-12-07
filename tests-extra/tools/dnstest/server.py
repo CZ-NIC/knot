@@ -29,6 +29,8 @@ import dnstest.update
 import distutils.dir_util
 from shutil import copyfile
 import threading
+# Initializes global random generator
+import dnstest.random
 
 def zone_arg_check(zone):
     # Convert one item list to single object.
