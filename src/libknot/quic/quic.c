@@ -335,7 +335,8 @@ static int recv_stream_data(ngtcp2_conn *conn, uint32_t flags,
                             void *user_data, void *stream_user_data)
 {
 	(void)(stream_user_data); // always NULL
-	(void)(offset); // QUIC shall ensure that data arrive in-order
+
+	bool fin = (flags & NGTCP2_STREAM_DATA_FLAG_FIN);
 
 	knot_quic_conn_t *ctx = (knot_quic_conn_t *)user_data;
 	assert(ctx->conn == conn);
@@ -346,8 +347,15 @@ static int recv_stream_data(ngtcp2_conn *conn, uint32_t flags,
 		ctx->flags &= ~KNOT_QUIC_CONN_EARLY_DATA;
 	}
 
-	int ret = knot_quic_stream_recv_data(ctx, stream_id, data, datalen,
-	                                     (flags & NGTCP2_STREAM_DATA_FLAG_FIN));
+	if (fin && datalen == 0 && offset > 0) {
+		// standalone FIN is accepted when there previously was a complete msg
+		knot_quic_stream_t *stream = knot_quic_conn_get_stream(ctx, stream_id, false);
+		if (stream == NULL || stream->inbuf.iov_len == 0) {
+			return 0;
+		}
+	}
+
+	int ret = knot_quic_stream_recv_data(ctx, stream_id, data, datalen, fin);
 
 	if (ret == KNOT_ENOMEM) {
 		return NGTCP2_ERR_CALLBACK_FAILURE;
