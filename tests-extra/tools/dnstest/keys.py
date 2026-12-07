@@ -11,6 +11,8 @@ import dnstest.server
 import dnstest.params
 from dnstest.utils import *
 from dnstest.context import Context
+# Initializes global random generator
+import dnstest.random
 
 class Tsig(object):
     '''TSIG key generator'''

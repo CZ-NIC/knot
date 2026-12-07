@@ -20,6 +20,8 @@ import dnstest.server
 import dnstest.redis
 import dnstest.keys
 import dnstest.zonefile
+# Initializes global random generator
+import dnstest.random
 
 class ServerPortIdx(enum.IntEnum):
     UDP = 1

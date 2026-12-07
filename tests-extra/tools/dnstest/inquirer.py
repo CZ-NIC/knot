@@ -7,6 +7,8 @@ import multiprocessing
 import dns.message
 import dns.query
 import dnstest.server
+# Initializes global random generator
+import dnstest.random
 
 class Inquirer:
 
