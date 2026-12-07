@@ -8,6 +8,7 @@ __all__ = [
     "libknot",
     "module",
     "params",
+    "random",
     "redis",
     "response",
     "server",

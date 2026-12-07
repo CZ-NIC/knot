@@ -45,6 +45,9 @@ addresses = 1
 # Use Linux network namespaces for test isolation
 namespaces = False
 
+# Dictionary of seeds for random number generation for tests/cases.
+seeds = {}
+
 # Indication of allowed XDP testing
 xdp = False
 

@@ -12,6 +12,8 @@ import dns.name
 from subprocess import DEVNULL, PIPE, Popen
 from dnstest.utils import *
 from dnstest.keys import Keymgr
+# Initializes global random generator
+import dnstest.random
 
 class ZoneFile(object):
     '''A zone file handler.'''

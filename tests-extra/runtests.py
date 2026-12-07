@@ -15,6 +15,8 @@ import traceback
 import enum
 import subprocess
 import ctypes
+import json
+import secrets
 
 current_dir = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(current_dir, "tools"))
@@ -153,6 +155,37 @@ def reexec_with_caps(argv):
     print("Running with extra capabilities.", flush=True)
     os.execv(params.xdp_setpriv_bin, [params.xdp_setpriv_bin, *cap_args, os.path.realpath(__file__), *argv])
 
+def load_seeds_from_json(filepath):
+    seeds = {}
+    if not filepath or not os.path.isfile(filepath):
+        return seeds
+
+    try:
+        with open(filepath, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        print(f"Warning: Invalid JSON in {filepath}: {e}")
+        return seeds
+    except OSError as e:
+        print(f"Warning: Cannot read {filepath}: {e}")
+        return seeds
+
+    if not isinstance(data, dict):
+        print(f"Warning: {filepath} must contain a JSON object (dict)")
+        return seeds
+
+    for test_path, seed in data.items():
+        if not isinstance(test_path, str):
+            print(f"Warning: Non-string key in {filepath}: {test_path}")
+            continue
+        if not isinstance(seed, int):
+            print(f"Warning: Non-integer seed for '{test_path}': {seed}")
+            continue
+        print(f"Loading seed for '{test_path}': {seed}")
+        seeds[test_path.strip()] = seed
+
+    return seeds
+
 def parse_args(cmd_args):
     parser = argparse.ArgumentParser()
     parser.add_argument("-d", "--debug", dest="debug", action="store_true", \
@@ -169,6 +202,8 @@ def parse_args(cmd_args):
                         action="store_true", help="allow XDP testing")
     parser.add_argument("-N", "--namespaces", dest="namespaces", \
                         action="store_true", help="use Linux network namespaces for isolation")
+    parser.add_argument("-s", "--seed", dest="seed_file", action="store", \
+                        help="JSON file containing seeds for random number generation")
     parser.add_argument("tests", metavar="[:]test[/case]", nargs="*", \
                         help="([exclude] | run) specific (test set | [test case])")
     args = parser.parse_args(cmd_args)
@@ -229,6 +264,9 @@ def parse_args(cmd_args):
                     included[test].remove(case)
         else:
             del included[test]
+
+    if args.seed_file:
+        params.seeds = load_seeds_from_json(args.seed_file)
 
     return included
 
@@ -412,7 +450,14 @@ def run_case_in_namespace(ctx, module_entry, rep):
 
     return rep.failed("FAILED (test process did not exit cleanly)")
 
-def job(job_id, tasks, results, stop, done, print_lock):
+def write_case_seed(out_dir, test, seed):
+    seed_file = os.path.join(out_dir, "seed.json")
+    with open(seed_file, "w", encoding="utf-8") as f:
+        f.write("{\n")
+        f.write(f"    \"{test}\": {seed}\n")
+        f.write("}\n")
+
+def job(job_id, tasks, results, stop, done, print_lock, seeds_dict):
     case_cnt = 0
     fail_cnt = 0
     skip_cnt = 0
@@ -462,6 +507,19 @@ def job(job_id, tasks, results, stop, done, print_lock):
 
         module_entry = os.path.join(ctx.module_path, "test.py")
         outcome = CaseRes.FAILED
+
+        seed_key = f"{test}/{case}"
+        if seed_key in params.seeds:
+            seed = params.seeds[seed_key]
+        elif test in params.seeds:
+            seed = params.seeds[test]
+        else:
+            seed = secrets.randbits(32)
+
+        os.environ["KNOT_TEST_SEED"] = str(seed)
+        seeds_dict[seed_key] = seed
+        write_case_seed(out_dir, seed_key, seed)
+
         if params.namespaces:
             outcome = run_case_in_namespace(ctx, module_entry, rep)
         else:
@@ -480,6 +538,13 @@ def job(job_id, tasks, results, stop, done, print_lock):
         ctx.case_log.close()
     results.put((case_cnt, fail_cnt, skip_cnt))
 
+def write_all_seeds(log_dir, seeds_dict):
+    seeds_file = os.path.join(log_dir, "seeds.json")
+    ordered = {k: seeds_dict[k] for k in sorted(seeds_dict)}
+    with open(seeds_file, "w", encoding="utf-8") as f:
+        json.dump(ordered, f, indent=2)
+        f.write("\n")
+
 def main(args):
     global log
     global outs_dir
@@ -487,6 +552,8 @@ def main(args):
 
     multiprocessing.set_start_method('fork')
 
+    manager = multiprocessing.Manager()
+    seeds_dict = manager.dict()
     tasks = multiprocessing.Queue()
     results = multiprocessing.SimpleQueue()
     stop = multiprocessing.Value('i', False)
@@ -564,20 +631,22 @@ def main(args):
     if params.jobs > 1: # Multi-thread run
         threads = []
         for j in range(params.jobs):
-            t = multiprocessing.Process(target=job, args=(j + 1, tasks, results, stop, done, print_lock))
+            t = multiprocessing.Process(target=job, args=(j + 1, tasks, results, stop, done, print_lock, seeds_dict))
             threads.append(t)
             t.start()
 
         for thread in threads:
             thread.join()
     else: # Single-thread run
-        job(1, tasks, results, stop, done, print_lock)
+        job(1, tasks, results, stop, done, print_lock, seeds_dict)
 
     while not results.empty():
         a, b, c = results.get()
         case_cnt += a
         fail_cnt += b
         skip_cnt += c
+
+    write_all_seeds(outs_dir, seeds_dict)
 
     time_diff = datetime.datetime.now().replace(microsecond=0) - ref_time
     msg_time = "TOTAL TIME: %s, " % time_diff
