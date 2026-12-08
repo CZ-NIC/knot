@@ -254,7 +254,7 @@ The following arguments are timestamps of key lifetime (see :ref:`DNSSEC Key sta
   Key still used for signing, but another key is active (only for KSK or algorithm rollover).
 
 **retire**
-  Key still published (only if ZSK), but no longer used for signing.
+  Key still published, but no longer used for signing (only useful for ZSK).
 
 **post_active**
   Key no longer published, but still used for signing (only for algorithm rollover).
@@ -310,7 +310,7 @@ Examples
 2. Generate new DNSSEC key::
 
     $ keymgr example.com. generate algorithm=ECDSAP256SHA256 size=256 \
-      ksk=true created=1488034625 publish=20170223205611 retire=+10mo remove=+1y
+      ksk=true zsk=false publish=20170223205611 active=20170223205611 retire=+10mo remove=+1y
 
 3. Import a DNSSEC key from BIND::
 
