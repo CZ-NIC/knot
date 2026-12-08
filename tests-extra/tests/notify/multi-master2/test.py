@@ -6,8 +6,10 @@ from dnstest.test import Test
 
 t = Test(address=4)
 
-master1 = t.server("knot", address="127.0.0.2", via=True)
-master2 = t.server("knot", address="127.0.0.3", via=True)
+addr1 = "127.0.0.2" if t.namespace else "127.0.0.12"
+addr2 = "127.0.0.3" if t.namespace else "127.0.0.13"
+master1 = t.server("knot", address=addr1, via=True)
+master2 = t.server("knot", address=addr2, via=True)
 slave = t.server("knot")
 
 zone = t.zone_rnd(1, records=300)
