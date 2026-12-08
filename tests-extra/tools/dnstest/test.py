@@ -60,6 +60,7 @@ class Test(object):
     rel_time = time.time()
     start_time = 0
     xdp_server = None
+    namespace = params.namespaces
 
     def __init__(self, address=None, tsig=None, stress=True, quic=False, tls=False):
         if not os.path.exists(Context().out_dir):
