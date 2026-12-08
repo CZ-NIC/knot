@@ -1,3 +1,41 @@
+Knot DNS 3.6.3 (2026-12-09)
+===========================
+
+Improvements:
+-------------
+ - knotd: better error handling if allocation fails at multiple places
+ - knotd: empty TSIG key secret can no longer be configured
+ - knotd: support for ML-DSA-44 DNSKEY algorithm (see 'policy.algorithm')
+ - knotd: zone status prints master-serial if appropriate
+ - knotd: decreased TLS/QUIC session ticket lifetime to 600 seconds
+ - knotd: DDNS over 0-RTT QUIC is refused with EDE code Too Early
+ - keymgr: extended keystore-test and keystore-bench commands
+ - kdig: support for EDNS(0) CO flag (see '+coflag')
+ - mod-rrl: configurable aggregation (see 'aggregation-ipv4' and 'aggregation-ipv6')
+ - libknot: updated DELEGPARAM code to 54
+ - libknot: support for ML-DSA-44 DNSKEY algorithm
+ - libknot: replaced GROUP-X25519 TLS priority with GROUP-X25519-MLKEM768 if available
+ - libs: upgraded embedded libngtcp2 to 1.26.0
+ - doc: various improvements
+
+Bugfixes:
+---------
+ - knotd: pending external validation blocks server shutdown
+ - knotd: assertion failure if no zone database is configured but referenced
+ - knotd: ignored RRSet TTL change via DDNS (Thanks to Maokaman1)
+ - knotd: initial zone load conflicts with zoneDB reload, sometimes locking up the server
+ - knotd: defective TTL mismatch handling if hybrid zone update
+ - knotd: insufficient TLS/QUIC session ticket lifetime handling
+ - knotd: server sends 2 session tickets over DoT
+ - knotd: server crashes when updating NSEC3 via DDNS (Thanks to Dario Pasquini)
+ - knotd: non-zero message ID in outgoing DoQ queries (Thanks to PQ Crypta)
+ - kdig: DoH ignores specified TLS priority (Thanks to PQ Crypta)
+ - kdig: an address given in @ is sent as the TLS server name (Thanks to PQ Crypta)
+ - mod-cookies: a valid server cookie is never renewed (Thanks to Ziyue Dang)
+ - mod-cookies: missing serial-number arithmetic (Thanks to Ziyue Dang)
+ - libknot: many issues with QUIC processing (Thanks to PQ Crypta)
+ - configure: insufficient detection of the hiredis library
+
 Knot DNS 3.6.2 (2026-10-21)
 ===========================
 
