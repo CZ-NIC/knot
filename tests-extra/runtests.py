@@ -385,6 +385,13 @@ def setup_outer_namespace():
     if res.returncode != 0:
         raise dnstest.utils.Failed(res.stderr.strip() or res.stdout.strip())
 
+    for i in range(2, 5):
+        host = f"127.0.0.{i}/32"
+        res = subprocess.run(["ip", "addr", "add", host, "dev", "lo"],
+                             capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            raise dnstest.utils.Failed(res.stderr.strip() or res.stdout.strip())
+
     # This is required exclusively for test cases that depend on external
     # ALIAS targets to resolve them locally.
     try:

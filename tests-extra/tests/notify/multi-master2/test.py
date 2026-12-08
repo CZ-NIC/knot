@@ -6,8 +6,8 @@ from dnstest.test import Test
 
 t = Test(address=4)
 
-master1 = t.server("knot", address="127.0.0.11", via=True)
-master2 = t.server("knot", address="127.0.0.12", via=True)
+master1 = t.server("knot", address="127.0.0.2", via=True)
+master2 = t.server("knot", address="127.0.0.3", via=True)
 slave = t.server("knot")
 
 zone = t.zone_rnd(1, records=300)
