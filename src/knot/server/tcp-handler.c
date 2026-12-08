@@ -53,9 +53,6 @@ typedef struct {
 	int io_timeout;                  /*!< [ms] TCP send/recv timeout configuration. */
 	struct knot_tls_ctx *tls_ctx;    /*!< DoT answering context. */
 	tlsconn_dynarray_t tls_pending;  /*!< List of TLS connections with pending data in GnuTLS. */
-
-	int dbg_served;
-	int dbg_tlsp;
 } tcp_context_t;
 
 #define TCP_SWEEP_INTERVAL 2 /*!< [secs] granularity of connection sweeping. */
@@ -255,8 +252,6 @@ static int tcp_event_serve(tcp_context_t *tcp, unsigned i, const iface_t *iface)
 {
 	int fd = fdset_get_fd(&tcp->set, i);
 
-	tcp->dbg_served++;
-
 	/* Get local address. */
 	sockaddr_t *local = (sockaddr_t *)&iface->addr;
 	sockaddr_t local_buf;
@@ -320,7 +315,6 @@ static bool tls_pending(tcp_context_t *tcp, unsigned idx, const iface_t *iface)
 {
 	knot_tls_conn_t *t = iface->tls ? *fdset_ctx(&tcp->set, idx, 1) : NULL;
 	int r = knot_tls_pending(t);
-	if (r) tcp->dbg_tlsp++;
 	return r;
 }
 
@@ -335,26 +329,25 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 	/* If throttled, temporarily ignore new TCP connections. */
 	unsigned offset = tcp->is_throttled ? tcp->client_threshold : 0;
 
-	/* Wait for events. */
+	/* Unlikely: process events on TLS pending data. */
 	fdset_it_t it;
 	int poll_timeout = TCP_SWEEP_INTERVAL * 1000;
 	knot_dynarray_foreach(tlsconn, unsigned, idx, tcp->tls_pending) {
 		const iface_t *iface = *fdset_ctx(set, *idx, 0);
 		if (tcp_event_serve(tcp, *idx, iface) != KNOT_EOK) {
 			free_tls_ctx(set, *idx);
-			fdset_remove(set, *idx);
+			(void)fdset_remove(set, *idx);
 			tlsconn_dynarray_remove_at(&tcp->tls_pending, idx);
 			idx--; // compensate for removed item from dynarray, for-loop will increment back
 		} else if (!tls_pending(tcp, *idx, iface)) {
-			fdset_mod(set, *idx, FDSET_POLLIN);
+			(void)fdset_mod(set, *idx, FDSET_POLLIN);
 			tlsconn_dynarray_remove_at(&tcp->tls_pending, idx);
 			idx--; // compensate for removed item from dynarray, for-loop will increment back
 		}
-		// FIXME error returns above
 		poll_timeout = 0;
 	}
 
-	printf("poll for %d served %d tlsp %d\n", poll_timeout, tcp->dbg_served, tcp->dbg_tlsp);
+	/* Wait for events. */
 	(void)fdset_poll(set, &it, offset, poll_timeout);
 
 	/* Mark the time of last poll call. */
@@ -380,9 +373,9 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 			} else if (tcp_event_serve(tcp, idx, iface) != KNOT_EOK) {
 				should_close = true;
 			} else if (tls_pending(tcp, idx, iface)) {
-				fdset_mod(set, idx, 0);
-				tlsconn_dynarray_add(&tcp->tls_pending, &idx);
-				// FIXME error returns
+				(void)fdset_mod(set, idx, 0);
+				(void)tlsconn_dynarray_add(&tcp->tls_pending, &idx);
+				// ignoring return codes: in case of ENOMEM, no big harm to let the conn die
 			}
 		}
 

@@ -120,6 +120,17 @@ void fdset_clear(fdset_t *set);
  */
 int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx);
 
+/*!
+ * \brief Temporarily disable/re-enable a fd by modifying its events.
+ *
+ * \param set      Target set.
+ * \param idx      Index of modified fd.
+ * \param events   Zero for disabling, original mask of watched events to re-enable.
+ *
+ * \return Error code or KNOT_EOK.
+ *
+ * \warning Due to limitations of KQUEUE (*BSD), it is not allowed to fdset_mod to different event filter (like POLLIN->POLLOUT).
+ */
 int fdset_mod(fdset_t *set, const unsigned idx, const fdset_event_t events);
 
 /*!

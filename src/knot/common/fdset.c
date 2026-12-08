@@ -137,8 +137,12 @@ int fdset_mod(fdset_t *set, const unsigned idx, const fdset_event_t events)
 		return knot_map_errno();
 	}
 #elif HAVE_KQUEUE
-	assert(0);
-	// FIXME !!
+	struct kevent *cur = &set->ev[idx];
+	assert(events == 0 || events == cur->filter);
+	cur->flags = EV_ADD | (events ? EV_ENABLE : EV_DISABLE);
+	if (kevent(set->pfd, cur, 1, NULL, 0, NULL) < 0) {
+		return knot_map_errno();
+	}
 #else
 	set->pfd[idx].events = events;
 #endif
