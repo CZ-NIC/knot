@@ -31,6 +31,9 @@ import dns.rdataclass
 import dns.rdatatype
 import dns.rdata
 
+# Initializes global random generator
+import dnstest.random
+
 class Context(object):
     # Zone name
     ORIGIN = 'com'

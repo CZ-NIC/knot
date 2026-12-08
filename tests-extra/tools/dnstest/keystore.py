@@ -8,6 +8,8 @@ from subprocess import Popen, check_output
 from dnstest.context import Context
 from dnstest.server import Server
 from dnstest.utils import *
+# Initializes global random generator
+import dnstest.random
 
 class Keystore(object):
     def __init__(self, id: str, ksk_only: bool = None, key_label: bool = None,

@@ -16,33 +16,33 @@ def check_shutdown(server):
         server.backtrace()
         set_err("server %s not shut down" % server.name)
 
-def random_sleep():
-    time.sleep(random.choice([0, 0, 0, 0, 0, 0.1, 0.2, 1, 2, 3 ]))
+def random_sleep(thr_random):
+    time.sleep(thr_random.choice([0, 0, 0, 0, 0, 0.1, 0.2, 1, 2, 3 ]))
 
-def random_ctl(server, zone_name):
-    cmd = random.choice(["status", "reload", "stats", "zone-check", "zone-status", "zone-reload",
-                         "zone-refresh", "zone-retransfer", "zone-notify", "zone-flush",
-                         "zone-sign", "zone-keys-load", "zone-ksk-submitted", "zone-freeze",
-                         "zone-thaw", "zone-xfr-freeze", "zone-xfr-thaw", "zone-read", "zone-get",
-                         "zone-stats", "conf-init", "conf-list", "conf-read", "conf-diff",
-                         "conf-get", "zone-serial-set"])
-    if cmd[0:5] == "zone-" and random.choice([False, True, True]):
+def random_ctl(server, zone_name, thr_random):
+    cmd = thr_random.choice(["status", "reload", "stats", "zone-check", "zone-status", "zone-reload",
+                             "zone-refresh", "zone-retransfer", "zone-notify", "zone-flush",
+                             "zone-sign", "zone-keys-load", "zone-ksk-submitted", "zone-freeze",
+                             "zone-thaw", "zone-xfr-freeze", "zone-xfr-thaw", "zone-read", "zone-get",
+                             "zone-stats", "conf-init", "conf-list", "conf-read", "conf-diff",
+                             "conf-get", "zone-serial-set"])
+    if cmd[0:5] == "zone-" and thr_random.choice([False, True, True]):
         cmd += " " + zone_name
-    if cmd == "zone-serial-set" and random.choice([False, True, True]):
-        cmd += " " + random.choice(["+", "="]) + str(random.randint(0, 4000000000))
-    if random.choice([False, True]):
+    if cmd == "zone-serial-set" and thr_random.choice([False, True, True]):
+        cmd += " " + thr_random.choice(["+", "="]) + str(thr_random.randint(0, 4000000000))
+    if thr_random.choice([False, True]):
         cmd = "-b " + cmd
     try:
         server.ctl(cmd, availability=False, do_backtrace=False)
     except:
         pass
 
-def random_ctls(server, zone_name):
-    for i in range(random.choice([1, 1, 2, 3])):
-        random_ctl(server, zone_name)
-        random_sleep()
+def random_ctls(server, zone_name, thr_random):
+    for i in range(thr_random.choice([1, 1, 2, 3])):
+        random_ctl(server, zone_name, thr_random)
+        random_sleep(thr_random)
 
-def ctl_txn_generic(server, txn_start, txn_modify, txn_commit, txn_abort, abort_failed_start):
+def ctl_txn_generic(server, txn_start, txn_modify, txn_commit, txn_abort, abort_failed_start, thr_random):
     txnsock = server.ctl_sock_rnd()
     try:
         server.ctl("zone-status", availability=False, do_backtrace=False, custom_parm=txnsock)
@@ -57,10 +57,10 @@ def ctl_txn_generic(server, txn_start, txn_modify, txn_commit, txn_abort, abort_
         except:
             pass
         return
-    random_sleep()
+    random_sleep(thr_random)
     try:
         server.ctl(txn_modify, availability=False, do_backtrace=False, custom_parm=txnsock)
-        random_sleep()
+        random_sleep(thr_random)
         server.ctl(txn_commit, availability=False, do_backtrace=False, custom_parm=txnsock)
     except:
         attempts = 9
@@ -73,9 +73,9 @@ def ctl_txn_generic(server, txn_start, txn_modify, txn_commit, txn_abort, abort_
             except:
                 pass
 
-def bck_purge_rest(server, zone_name):
+def bck_purge_rest(server, zone_name, thr_random):
     global zone_backup_running
-    if random.choice([False, True]) and not True in zone_backup_running.values():
+    if thr_random.choice([False, True]) and not True in zone_backup_running.values():
         zone_name = " "
     if zone_name in zone_backup_running and zone_backup_running[zone_name]:
         return
@@ -89,7 +89,7 @@ def bck_purge_rest(server, zone_name):
     cmd_bck = "-t 14 -b zone-backup " + zone_name + bckdir
     cmd_pur = "-b -f zone-purge " + ("--" if zone_name == " " else zone_name)
     cmd_res = "-b zone-restore " + zone_name + bckdir
-    ctl_txn_generic(server, cmd_bck, cmd_pur, cmd_res, cmd_res, False)
+    ctl_txn_generic(server, cmd_bck, cmd_pur, cmd_res, cmd_res, False, thr_random)
     try:
         server.ctl("zone-refresh " + zone_name, availability=False, do_backtrace=False)
     except:
@@ -108,24 +108,24 @@ def bck_purge_rest(server, zone_name):
         time.sleep(1)
     zone_backup_running[zone_name] = False
 
-def ctl_update(server, zone_name):
-    i = random.randint(1, 254)
+def ctl_update(server, zone_name, thr_random):
+    i = thr_random.randint(1, 254)
     ctl_txn_generic(server, "-b zone-begin " + zone_name,
-                    random.choice(["zone-set " + zone_name + (" abc%d.zones 3600 PTR example%d" % (i, i)),
-                                   "zone-serial-set " + zone_name + " " + random.choice(["+", "="]) + str(random.randint(0, 4000000000))]),
-                    "zone-commit " + zone_name, "zone-abort " + zone_name, True)
+                    thr_random.choice(["zone-set " + zone_name + (" abc%d.zones 3600 PTR example%d" % (i, i)),
+                                       "zone-serial-set " + zone_name + " " + thr_random.choice(["+", "="]) + str(thr_random.randint(0, 4000000000))]),
+                    "zone-commit " + zone_name, "zone-abort " + zone_name, True, thr_random)
 
-def conf_update(server, zone_name):
+def conf_update(server, zone_name, thr_random):
     ctl_txn_generic(server, "conf-begin",
-                    "conf-set zone[" + zone_name + "].zonemd-generate " + random.choice(["none", "zonemd-sha384", "zonemd-sha512", "remove"]),
-                    "conf-commit", "conf-abort", True)
+                    "conf-set zone[" + zone_name + "].zonemd-generate " + thr_random.choice(["none", "zonemd-sha384", "zonemd-sha512", "remove"]),
+                    "conf-commit", "conf-abort", True, thr_random)
 
-def random_thing(server, zone_name):
-    scn = random.choice([random_ctls, random_ctls, random_ctls, random_ctls, bck_purge_rest, ctl_update, conf_update])
-    scn(server, zone_name)
+def random_thing(server, zone_name, thr_random):
+    scn = thr_random.choice([random_ctls, random_ctls, random_ctls, random_ctls, bck_purge_rest, ctl_update, conf_update])
+    scn(server, zone_name, thr_random)
 
-def run_thr(fun, server, zone_name):
-    threading.Thread(target=fun, args=[server, zone_name]).start()
+def run_thr(fun, server, zone_name, thr_random):
+    threading.Thread(target=fun, args=[server, zone_name, thr_random]).start()
 
 t = Test()
 
@@ -149,11 +149,13 @@ for s in [ master, slave ]:
 t.start()
 slave.zones_wait(normz)
 
+main_generator = random.Random(random.getrandbits(32))
 for i in range(60):
-    s = random.choice([master, slave])
-    z = random.choice(zones)
-    run_thr(random_thing, s, z.name)
-    random_sleep()
+    thr_rng = random.Random(main_generator.getrandbits(32))
+    s = thr_rng.choice([master, slave])
+    z = thr_rng.choice(zones)
+    run_thr(random_thing, s, z.name, thr_rng)
+    random_sleep(main_generator)
 
 for s in [ master, slave ]:
     for z in zones:

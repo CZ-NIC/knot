@@ -15,20 +15,20 @@ import traceback
 import enum
 import subprocess
 import ctypes
+import json
+import secrets
 
 current_dir = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(current_dir, "tools"))
 from dnstest.context import Context
 import dnstest.params as params
+import dnstest.syscalls
 import dnstest.utils
 
 class CaseRes(enum.IntEnum):
     OK = 0
     FAILED = 1
     SKIPPED = 2
-
-PR_SET_DUMPABLE = 4
-UNPRIVILEGED_ID = 1000
 
 TESTS_DIR = "tests"
 
@@ -43,8 +43,34 @@ ROOT_SERVERS = """
 2001:500:2d::d       d.root-servers.net.
 """
 
+LIBC = None
+
 log = None
 outs_dir = None
+
+class ColorFormatter(logging.Formatter):
+    COLORS = {
+        "OK": "\033[32m",
+        "SKIPPED": "\033[33m",
+        "MISSING": "\033[33m",
+        "FAILED": "\033[1;31m",
+        "EXCEPTION": "\033[31m",
+        "INTERRUPTED": "\033[31m",
+        "SUCCESS": "\033[32m",
+    }
+    DIM = "\033[2m"
+    RESET = "\033[0m"
+
+    def format(self, record):
+        msg = super().format(record)
+        if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+            return msg
+        # Has to match the duration at the end of the line to dim, e.g. " (0.1 s)" or " (12.3 s)".
+        msg = re.sub(r" \(\d+(?:\.\d+)? s\)$", lambda m: f"{self.DIM}{m.group(0)}{self.RESET}", msg)
+
+        for word, color in self.COLORS.items():
+            msg = re.sub(rf"\b{word}\b", f"{color}{word}{self.RESET}", msg)
+        return msg
 
 def nothing():
     pass
@@ -70,10 +96,11 @@ def save_traceback(outdir, exc):
 def create_log(logger, filename="", level=logging.NOTSET):
     if filename:
         handler = logging.FileHandler(filename)
+        formatter = logging.Formatter('%(asctime)s# %(message)s', "%H:%M:%S")
     else:
         handler = logging.StreamHandler()
+        formatter = ColorFormatter('%(asctime)s# %(message)s', "%H:%M:%S")
     handler.setLevel(level)
-    formatter = logging.Formatter('%(asctime)s# %(message)s', "%H:%M:%S")
     handler.setFormatter(formatter)
     logger.addHandler(handler)
     return handler
@@ -91,6 +118,74 @@ def log_environment(filename):
         lines = ["export %s=\"%s\"\n" % (k, v) for (k, v) in os.environ.items() if want_log(k)]
         log.writelines(lines)
 
+def have_ambient_caps():
+    try:
+        with open("/proc/self/status", "r", encoding='utf-8') as f:
+            for line in f:
+                if line.startswith("CapAmb:"):
+                    return int(line.split()[1], 16) != 0
+    except OSError:
+        pass
+    return False
+
+def reexec_with_caps(argv):
+    """Re-execute this script under xdp_setpriv so XDP tests get ambient caps."""
+    if have_ambient_caps():  # already re-executed
+        return
+
+    if not os.path.exists(params.xdp_setpriv_bin):
+        sys.exit("error: %s not found (see README)" % params.xdp_setpriv_bin)
+    if not os.access(params.xdp_setpriv_bin, os.X_OK):
+        sys.exit("error: %s is not executable" % params.xdp_setpriv_bin)
+
+    cap_args = ["--inh-caps=" + params.xdp_runtests_caps, "--ambient-caps=" + params.xdp_runtests_caps]
+
+    # Run it for real: a missing setcap, a nosuid mount or a stripped xattr
+    # only shows up here as an EPERM or an empty CapAmb.
+    res = subprocess.run([params.xdp_setpriv_bin, *cap_args, "grep", "^CapAmb:", "/proc/self/status"],
+                         capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        sys.exit("error: %s cannot grant capabilities:\n  %s\n"
+                 "  Check: getcap %s (file caps present?)"
+                 % (params.xdp_setpriv_bin, (res.stderr or res.stdout).strip(), params.xdp_setpriv_bin))
+    fields = res.stdout.split()
+    if len(fields) < 2 or int(fields[1], 16) == 0:
+        sys.exit("error: %s ran but granted no ambient capabilities" % params.xdp_setpriv_bin)
+
+    print("Running with extra capabilities.", flush=True)
+    os.execv(params.xdp_setpriv_bin, [params.xdp_setpriv_bin, *cap_args, os.path.realpath(__file__), *argv])
+
+def load_seeds_from_json(filepath):
+    seeds = {}
+    if not filepath or not os.path.isfile(filepath):
+        return seeds
+
+    try:
+        with open(filepath, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        print(f"Warning: Invalid JSON in {filepath}: {e}")
+        return seeds
+    except OSError as e:
+        print(f"Warning: Cannot read {filepath}: {e}")
+        return seeds
+
+    if not isinstance(data, dict):
+        print(f"Warning: {filepath} must contain a JSON object (dict)")
+        return seeds
+
+    for test_path, seed in data.items():
+        if not isinstance(test_path, str):
+            print(f"Warning: Non-string key in {filepath}: {test_path}")
+            continue
+        if not isinstance(seed, int):
+            print(f"Warning: Non-integer seed for '{test_path}': {seed}")
+            continue
+        print(f"Loading seed for '{test_path}': {seed}")
+        seeds[test_path.strip()] = seed
+
+    return seeds
+
 def parse_args(cmd_args):
     parser = argparse.ArgumentParser()
     parser.add_argument("-d", "--debug", dest="debug", action="store_true", \
@@ -107,6 +202,8 @@ def parse_args(cmd_args):
                         action="store_true", help="allow XDP testing")
     parser.add_argument("-N", "--namespaces", dest="namespaces", \
                         action="store_true", help="use Linux network namespaces for isolation")
+    parser.add_argument("-s", "--seed", dest="seed_file", action="store", \
+                        help="JSON file containing seeds for random number generation")
     parser.add_argument("tests", metavar="[:]test[/case]", nargs="*", \
                         help="([exclude] | run) specific (test set | [test case])")
     args = parser.parse_args(cmd_args)
@@ -168,6 +265,9 @@ def parse_args(cmd_args):
         else:
             del included[test]
 
+    if args.seed_file:
+        params.seeds = load_seeds_from_json(args.seed_file)
+
     return included
 
 TASK_COUNT = 0
@@ -193,7 +293,7 @@ class CaseReport:
 
     def _duration(self):
         duration = time.time() - self.start_time
-        return f" ({duration:.1f} s)"
+        return f"  ({duration:.1f} s)"
 
     def _print(self, func, msg):
         progress_print(self.done.value, self.print_lock, func, self.err_label + msg)
@@ -255,31 +355,30 @@ def run_case(ctx, module_entry, rep):
         return rep.failed("FAILED" + ((" (" + ctx.err_msg + ")") if ctx.err_msg else ""))
     return rep.ok()
 
-def map_ids(inner_uid, outer_uid, inner_gid, outer_gid):
-    for path, data in (("/proc/self/setgroups", "deny\n"),
-                       ("/proc/self/uid_map", f"{inner_uid} {outer_uid} 1\n"),
-                       ("/proc/self/gid_map", f"{inner_gid} {outer_gid} 1\n")):
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(data)
-
-def set_dumpable(value=1):
-    libc = ctypes.CDLL(None, use_errno=True)
-
-    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong,
-                           ctypes.c_ulong, ctypes.c_ulong]
-    libc.prctl.restype = ctypes.c_int
-
-    if libc.prctl(PR_SET_DUMPABLE, value, 0, 0, 0) != 0:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err), "prctl(PR_SET_DUMPABLE)")
+def release_privileges(uid, gid):
+    if params.xdp:
+        LIBC.drop_all_capabilities()
+    else:
+        os.unshare(os.CLONE_NEWUSER)
+        LIBC.become_unprivileged(uid, gid)
 
 def setup_outer_namespace():
     uid, gid = os.getuid(), os.getgid()
-    os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET | os.CLONE_NEWNS)
 
-    set_dumpable(1)
+    try:
+        sys.stdin = open('/dev/tty', 'r', encoding='utf-8')
+    except OSError:
+        pass
 
-    map_ids(0, uid, 0, gid)
+    if params.xdp:
+        os.unshare(os.CLONE_NEWNET | os.CLONE_NEWNS)
+        LIBC.mount(None, b"/", None, LIBC.MS_REC | LIBC.MS_PRIVATE)
+        LIBC.set_sysctl("net.ipv4.conf.lo.accept_local", 1)
+        LIBC.set_sysctl("net.ipv4.conf.lo.route_localnet", 1)
+    else:
+        os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET | os.CLONE_NEWNS)
+        LIBC.set_dumpable(1)
+        LIBC.become_root(uid, gid)
 
     res = subprocess.run(["ip", "link", "set", "lo", "up"],
                          capture_output=True, text=True, check=False)
@@ -289,7 +388,7 @@ def setup_outer_namespace():
     # This is required exclusively for test cases that depend on external
     # ALIAS targets to resolve them locally.
     try:
-        subprocess.run(["mount", "-t", "tmpfs", "tmpfs", "/etc"], check=True)
+        LIBC.mount(b"tmpfs", b"/etc", b"tmpfs", 0)
     except Exception as e:
         print(f"FAILED to setup resolv.conf - {e}")
 
@@ -302,9 +401,7 @@ def setup_outer_namespace():
 
     os.environ["RESOLV_MULTI"] = "on"
 
-def drop_to_unprivileged_user():
-    os.unshare(os.CLONE_NEWUSER)
-    map_ids(UNPRIVILEGED_ID, 0, UNPRIVILEGED_ID, 0)
+    release_privileges(uid, gid)
 
 def namespace_process(ctx, module_entry, rep):
     outcome = CaseRes.FAILED
@@ -312,7 +409,6 @@ def namespace_process(ctx, module_entry, rep):
     # namespace setup
     try:
         setup_outer_namespace()
-        drop_to_unprivileged_user()
     except Exception as e:
         save_traceback(ctx.out_dir, e)
         msg = format(e)
@@ -354,7 +450,14 @@ def run_case_in_namespace(ctx, module_entry, rep):
 
     return rep.failed("FAILED (test process did not exit cleanly)")
 
-def job(job_id, tasks, results, stop, done, print_lock):
+def write_case_seed(out_dir, test, seed):
+    seed_file = os.path.join(out_dir, "seed.json")
+    with open(seed_file, "w", encoding="utf-8") as f:
+        f.write("{\n")
+        f.write(f"    \"{test}\": {seed}\n")
+        f.write("}\n")
+
+def job(job_id, tasks, results, stop, done, print_lock, seeds_dict):
     case_cnt = 0
     fail_cnt = 0
     skip_cnt = 0
@@ -404,6 +507,19 @@ def job(job_id, tasks, results, stop, done, print_lock):
 
         module_entry = os.path.join(ctx.module_path, "test.py")
         outcome = CaseRes.FAILED
+
+        seed_key = f"{test}/{case}"
+        if seed_key in params.seeds:
+            seed = params.seeds[seed_key]
+        elif test in params.seeds:
+            seed = params.seeds[test]
+        else:
+            seed = secrets.randbits(32)
+
+        os.environ["KNOT_TEST_SEED"] = str(seed)
+        seeds_dict[seed_key] = seed
+        write_case_seed(out_dir, seed_key, seed)
+
         if params.namespaces:
             outcome = run_case_in_namespace(ctx, module_entry, rep)
         else:
@@ -422,6 +538,13 @@ def job(job_id, tasks, results, stop, done, print_lock):
         ctx.case_log.close()
     results.put((case_cnt, fail_cnt, skip_cnt))
 
+def write_all_seeds(log_dir, seeds_dict):
+    seeds_file = os.path.join(log_dir, "seeds.json")
+    ordered = {k: seeds_dict[k] for k in sorted(seeds_dict)}
+    with open(seeds_file, "w", encoding="utf-8") as f:
+        json.dump(ordered, f, indent=2)
+        f.write("\n")
+
 def main(args):
     global log
     global outs_dir
@@ -429,6 +552,8 @@ def main(args):
 
     multiprocessing.set_start_method('fork')
 
+    manager = multiprocessing.Manager()
+    seeds_dict = manager.dict()
     tasks = multiprocessing.Queue()
     results = multiprocessing.SimpleQueue()
     stop = multiprocessing.Value('i', False)
@@ -440,6 +565,8 @@ def main(args):
     skip_cnt = 0
 
     included = parse_args(args)
+    if params.xdp:
+        reexec_with_caps(args)
 
     range_end = 2 if params.repeat == 0 else params.repeat + 1
     for n in range(1, range_end):
@@ -493,6 +620,10 @@ def main(args):
         log.error(str(e))
         sys.exit(1)
 
+    if params.namespaces:
+        global LIBC
+        LIBC = dnstest.syscalls.LinuxSyscalls()
+
     ref_time = datetime.datetime.now().replace(microsecond=0)
 
     progress_print(0, print_lock) # Expects we are at a newline
@@ -500,20 +631,22 @@ def main(args):
     if params.jobs > 1: # Multi-thread run
         threads = []
         for j in range(params.jobs):
-            t = multiprocessing.Process(target=job, args=(j + 1, tasks, results, stop, done, print_lock))
+            t = multiprocessing.Process(target=job, args=(j + 1, tasks, results, stop, done, print_lock, seeds_dict))
             threads.append(t)
             t.start()
 
         for thread in threads:
             thread.join()
     else: # Single-thread run
-        job(1, tasks, results, stop, done, print_lock)
+        job(1, tasks, results, stop, done, print_lock, seeds_dict)
 
     while not results.empty():
         a, b, c = results.get()
         case_cnt += a
         fail_cnt += b
         skip_cnt += c
+
+    write_all_seeds(outs_dir, seeds_dict)
 
     time_diff = datetime.datetime.now().replace(microsecond=0) - ref_time
     msg_time = "TOTAL TIME: %s, " % time_diff

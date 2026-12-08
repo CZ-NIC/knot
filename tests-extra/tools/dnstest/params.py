@@ -45,8 +45,19 @@ addresses = 1
 # Use Linux network namespaces for test isolation
 namespaces = False
 
+# Dictionary of seeds for random number generation for tests/cases.
+seeds = {}
+
 # Indication of allowed XDP testing
 xdp = False
+
+# Capabilities needed for XDP testing
+xdp_runtests_caps = "+sys_admin,+net_admin,+net_raw,+bpf,+sys_resource"
+xdp_knotd_caps = "+sys_admin,+net_admin,+net_raw,+ipc_lock,+sys_ptrace"
+xdp_lsof_caps = "+sys_ptrace,+dac_override"
+
+# KNOT_SETPRIV_XDP - binary for setting capabilities
+xdp_setpriv_bin = get_binary("KNOT_SETPRIV_XDP", "./xdp_setpriv")
 
 # KNOT_TEST_VALGRIND - valgrind binary if defined.
 valgrind_bin = get_binary("KNOT_TEST_VALGRIND", "valgrind")
