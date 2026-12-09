@@ -400,9 +400,9 @@ pkg:ubuntu-22.04:
   <<: *pkg_test_deb
   image: $CI_REGISTRY/packaging/apkg/test/ubuntu-22.04
 
-pkg:fedora-43:
+pkg:fedora-45:
   <<: *pkg_test
-  image: $CI_REGISTRY/packaging/apkg/test/fedora-43
+  image: $CI_REGISTRY/packaging/apkg/test/fedora-45
 
 pkg:fedora-44:
   <<: *pkg_test
