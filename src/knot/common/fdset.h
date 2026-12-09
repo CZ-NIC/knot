@@ -26,9 +26,11 @@
 #include "libknot/errcode.h"
 
 #define FDSET_RESIZE_STEP	256
-#ifdef HAVE_EPOLL
-#define FDSET_REMOVE_FLAG	~0U
-#endif
+
+#define FDSET_REMOVE_FLAG	(1 << 0)
+
+#define TOP8BITS_SHIFT		(sizeof(uintptr_t) * 8 - 8)
+#define TOP8BITS_MASK		(UINTPTR_MAX >> 8)
 
 /*! \brief Set of file descriptors with associated context and timeouts. */
 typedef struct {
@@ -185,11 +187,24 @@ inline static int fdset_get_fd(const fdset_t *set, const unsigned idx)
 	assert(set && idx < set->n);
 
 #ifdef HAVE_EPOLL
-	return set->ev[idx].data.fd;
+	return ((int)(uint32_t)(set->ev[idx].data.u64 & TOP8BITS_MASK));
 #elif HAVE_KQUEUE
 	return set->ev[idx].ident;
 #else
 	return set->pfd[idx].fd;
+#endif
+}
+
+inline static uint8_t fdset_get_flags(const fdset_t *set, const unsigned idx)
+{
+	assert(set && idx < set->n);
+
+#ifdef HAVE_EPOLL
+	return (set->ev[idx].data.u64 >> TOP8BITS_SHIFT);
+#elif HAVE_KQUEUE
+	return ((uintptr_t)set->ev[idx].udata >> TOP8BITS_SHIFT);
+#else
+	return 0;
 #endif
 }
 
@@ -221,7 +236,7 @@ inline static unsigned fdset_it_get_idx(const fdset_it_t *it)
 #ifdef HAVE_EPOLL
 	return it->ptr->data.u64;
 #elif HAVE_KQUEUE
-	return (unsigned)(intptr_t)it->ptr->udata;
+	return ((uintptr_t)it->ptr->udata  & TOP8BITS_MASK));
 #else
 	return it->idx;
 #endif
@@ -240,7 +255,7 @@ inline static int fdset_it_get_fd(const fdset_it_t *it)
 	assert(it);
 
 #ifdef HAVE_EPOLL
-	return it->set->ev[fdset_it_get_idx(it)].data.fd;
+	return fdset_get_fd(it->set, fdset_it_get_idx(it));
 #elif HAVE_KQUEUE
 	return it->ptr->ident;
 #else
@@ -305,29 +320,17 @@ inline static void fdset_it_remove(fdset_it_t *it)
 {
 	assert(it);
 
+	uintptr_t flag_add = FDSET_REMOVE_FLAG;
+	flag_add <<= TOP8BITS_SHIFT;
+
 #ifdef HAVE_EPOLL
 	const int idx = fdset_it_get_idx(it);
-	it->set->ev[idx].events = FDSET_REMOVE_FLAG;
+	it->set->ev[idx].data.u64 |= flag_add;
 	it->dirty++;
 #elif HAVE_KQUEUE
 	const int idx = fdset_it_get_idx(it);
-	/* Bitwise negated filter marks event for delete.  */
-	/* Filters become:                                 */
-	/*   [FreeBSD]                                     */
-	/*       EVFILT_READ  (-1) -> 0                    */
-	/*       EVFILT_WRITE (-2) -> 1                    */
-	/*   [NetBSD]                                      */
-	/*       EVFILT_READ  (0) -> -1                    */
-	/*       EVFILT_WRITE (1) -> -2                    */
-	/* If not marked for delete then mark for delete.  */
-#if defined(__NetBSD__)
-	if ((signed short)it->set->ev[idx].filter >= 0)
-#else
-	if (it->set->ev[idx].filter < 0)
-#endif
-	{
-		it->set->ev[idx].filter = ~it->set->ev[idx].filter;
-	}
+	uintptr_t u = (uintptr_t)it->set->ev[idx].udata; // udata is void* or intptr dependng on BSD flavor
+	it->set->ev[idx].udata = (__typeof__(it->set->ev[idx].udata))(u | flag_add);
 	it->dirty++;
 #else
 	(void)fdset_remove(it->set, fdset_it_get_idx(it));

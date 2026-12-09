@@ -10,6 +10,7 @@
 #include "knot/common/fdset.h"
 #include "contrib/time.h"
 #include "contrib/macros.h"
+#include "libknot/attribute.h"
 
 #define MEM_RESIZE(p, n) { \
 	void *tmp = NULL; \
@@ -87,6 +88,10 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 		return KNOT_EINVAL;
 	}
 
+	if ((uint64_t)set->n >= TOP8BITS_MASK) {
+		return KNOT_ELIMIT;
+	}
+
 	if (set->n == set->size &&
 	    fdset_resize(set, set->size + FDSET_RESIZE_STEP) != KNOT_EOK) {
 		return KNOT_ENOMEM;
@@ -99,7 +104,7 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 	}
 	set->timeout[idx] = 0;
 #ifdef HAVE_EPOLL
-	set->ev[idx].data.fd = fd;
+	set->ev[idx].data.u64 = fd;
 	set->ev[idx].events = events;
 	struct epoll_event ev = {
 		.data.u64 = idx,
@@ -136,15 +141,6 @@ int fdset_remove(fdset_t *set, const unsigned idx)
 		return knot_map_errno();
 	}
 #elif HAVE_KQUEUE
-	/* Return delete flag back to original filter number. */
-#if defined(__NetBSD__)
-	if ((signed short)set->ev[idx].filter < 0)
-#else
-	if (set->ev[idx].filter >= 0)
-#endif
-	{
-		set->ev[idx].filter = ~set->ev[idx].filter;
-	}
 	set->ev[idx].flags = EV_DELETE;
 	if (kevent(set->pfd, &set->ev[idx], 1, NULL, 0, NULL) < 0) {
 		close(fd);
@@ -153,29 +149,30 @@ int fdset_remove(fdset_t *set, const unsigned idx)
 #endif
 	close(fd);
 
-	const unsigned last = --set->n;
+	const unsigned last = set->n - 1;
+	_unused_ const int     last_fd    = fdset_get_fd(set, last);
+	_unused_ const uint8_t last_flags = fdset_get_flags(set, last);
+	set->n--;
 	/* Nothing else if it is the last one. Move last -> i if some remain. */
 	if (idx < last) {
 		memcpy(&set->ctx[set->ctx_count * idx], &set->ctx[set->ctx_count * last],
 		       sizeof(*set->ctx) * set->ctx_count);
 		set->timeout[idx] = set->timeout[last];
-#if defined(HAVE_EPOLL) || defined (HAVE_KQUEUE)
-		set->ev[idx] = set->ev[last];
 #ifdef HAVE_EPOLL
+		set->ev[idx] = set->ev[last];
 		struct epoll_event ev = {
 			.data.u64 = idx,
 			.events = set->ev[idx].events
 		};
-		if (epoll_ctl(set->pfd, EPOLL_CTL_MOD, set->ev[last].data.fd, &ev) != 0) {
+		if (epoll_ctl(set->pfd, EPOLL_CTL_MOD, last_fd, &ev) != 0) {
 			return knot_map_errno();
 		}
 #elif HAVE_KQUEUE
 		EV_SET(&set->ev[idx], set->ev[last].ident, set->ev[last].filter,
-		       EV_ADD, 0, 0, (void *)(intptr_t)idx);
+		       EV_ADD, 0, 0, (void *)(uintptr_t)(idx | (last_flags << TOP8BITS_SHIFT)));
 		if (kevent(set->pfd, &set->ev[idx], 1, NULL, 0, NULL) < 0) {
 			return knot_map_errno();
 		}
-#endif
 #else
 		set->pfd[idx] = set->pfd[last];
 #endif
@@ -271,16 +268,7 @@ void fdset_it_commit(fdset_it_t *it)
 	 */
 	fdset_t *set = it->set;
 	for (int i = set->n - 1; it->dirty > 0 && i >= 0; --i) {
-#ifdef HAVE_EPOLL
-		if (set->ev[i].events == FDSET_REMOVE_FLAG)
-#else
-#if defined(__NetBSD__)
-		if ((signed short)set->ev[i].filter < 0)
-#else
-		if (set->ev[i].filter >= 0)
-#endif
-#endif
-		{
+		if (fdset_get_flags(set, i) & FDSET_REMOVE_FLAG) {
 			(void)fdset_remove(set, i);
 			it->dirty--;
 		}
