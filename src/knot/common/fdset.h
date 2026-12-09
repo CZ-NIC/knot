@@ -28,6 +28,7 @@
 #define FDSET_RESIZE_STEP	256
 
 #define FDSET_REMOVE_FLAG	(1 << 0)
+#define FDSET_NOCLOSE_FLAG	(1 << 1)
 
 #define TOP8BITS_SHIFT		(sizeof(uintptr_t) * 8 - 8)
 #define TOP8BITS_MASK		(UINTPTR_MAX >> 8)
@@ -123,14 +124,15 @@ void fdset_clear(fdset_t *set);
 int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx);
 
 /*!
- * \brief Remove and close file descriptor from watched set.
+ * \brief Remove file descriptor from watched set.
  *
- * \param set  Target set.
- * \param idx  Index of the removed fd.
+ * \param set        Target set.
+ * \param idx        Index of the removed fd.
+ * \param no_close   Don't close the file descriptor.
  *
  * \return Error code, KNOT_EOK if success.
  */
-int fdset_remove(fdset_t *set, const unsigned idx);
+int fdset_remove(fdset_t *set, const unsigned idx, bool no_close);
 
 /*!
  * \brief Wait for receive events.
@@ -312,15 +314,16 @@ inline static void fdset_it_next(fdset_it_t *it)
 /*!
  * \brief Remove file descriptor referenced by iterator from watched set.
  *
- * \param it  Target iterator.
+ * \param it         Target iterator.
+ * \param no_close   Don't close the file descriptor.
  *
  * \return Error code, KNOT_EOK if success.
  */
-inline static void fdset_it_remove(fdset_it_t *it)
+inline static void fdset_it_remove(fdset_it_t *it, bool no_close)
 {
 	assert(it);
 
-	uintptr_t flag_add = FDSET_REMOVE_FLAG;
+	uintptr_t flag_add = FDSET_REMOVE_FLAG | (no_close ? FDSET_NOCLOSE_FLAG : 0);
 	flag_add <<= TOP8BITS_SHIFT;
 
 #ifdef HAVE_EPOLL
@@ -333,7 +336,7 @@ inline static void fdset_it_remove(fdset_it_t *it)
 	it->set->ev[idx].udata = (__typeof__(it->set->ev[idx].udata))(u | flag_add);
 	it->dirty++;
 #else
-	(void)fdset_remove(it->set, fdset_it_get_idx(it));
+	(void)fdset_remove(it->set, fdset_it_get_idx(it), no_close);
 	/* Iterator should return on last valid already processed element. */
 	/* On `next` call (in for-loop) will point on first unprocessed. */
 	it->idx--;
