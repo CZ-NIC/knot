@@ -242,10 +242,8 @@ static void tcp_event_accept(tcp_context_t *tcp, unsigned i, const iface_t *ifac
 	}
 }
 
-static int tcp_event_serve(tcp_context_t *tcp, unsigned i, const iface_t *iface)
+static int tcp_event_serve_fd(tcp_context_t *tcp, int fd, knot_tls_conn_t **tls_conn, const iface_t *iface)
 {
-	int fd = fdset_get_fd(&tcp->set, i);
-
 	/* Get local address. */
 	sockaddr_t *local = (sockaddr_t *)&iface->addr;
 	sockaddr_t local_buf;
@@ -283,24 +281,32 @@ static int tcp_event_serve(tcp_context_t *tcp, unsigned i, const iface_t *iface)
 	/* Establish a TLS session. */
 	if (iface->tls) {
 		assert(tcp->tls_ctx != NULL);
-		knot_tls_conn_t *tls_conn = *fdset_ctx(&tcp->set, i, 1);
-		if (tls_conn == NULL) {
-			tls_conn = knot_tls_conn_new(tcp->tls_ctx, fd);
-			if (tls_conn == NULL) {
+		if (*tls_conn == NULL) {
+			*tls_conn = knot_tls_conn_new(tcp->tls_ctx, fd);
+			if (*tls_conn == NULL) {
 				return KNOT_ENOMEM;
 			}
-			*fdset_ctx(&tcp->set, i, 1) = tls_conn;
 		}
-		params_update_tls(&params, tls_conn);
+		params_update_tls(&params, *tls_conn);
 	}
 
 	int ret = tcp_handle(tcp, &params, &tcp->iov[0], &tcp->iov[1]);
+
+	(void)process_query_proto(&params, KNOTD_STAGE_PROTO_END);
+
+	return ret;
+}
+
+static int tcp_event_serve(tcp_context_t *tcp, unsigned i, const iface_t *iface)
+{
+	int fd = fdset_get_fd(&tcp->set, i);
+
+	int ret = tcp_event_serve_fd(tcp, fd, (knot_tls_conn_t **)fdset_ctx(&tcp->set, i, 1), iface);
+
 	if (ret == KNOT_EOK) {
 		/* Update socket activity timer. */
 		(void)fdset_set_watchdog(&tcp->set, i, tcp->idle_timeout);
 	}
-
-	(void)process_query_proto(&params, KNOTD_STAGE_PROTO_END);
 
 	return ret;
 }
