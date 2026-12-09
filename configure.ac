@@ -203,14 +203,19 @@ PKG_CHECK_MODULES([gnutls], [gnutls >= 3.6.12], [
      gnutls_quic=yes], [gnutls_quic=no])
 
   AC_CHECK_FUNC([gnutls_pubkey_import_mldsa_raw],
-    [AC_RUN_IFELSE(
-       [AC_LANG_PROGRAM([[#include <gnutls/gnutls.h>
-                          #include <gnutls/abstract.h>]],
-                        [[gnutls_privkey_t key;
-                          if (gnutls_privkey_init(&key) != GNUTLS_E_SUCCESS) return 1;
-                          int ret = gnutls_privkey_generate(key, GNUTLS_PK_MLDSA44, 0, 0);
-                          gnutls_privkey_deinit(key);
-                          return ret != GNUTLS_E_SUCCESS;]])],
+    [AC_CACHE_CHECK([for working gnutls_mldsa44], [ac_cv_gnutls_mldsa44_works],
+       [AC_RUN_IFELSE(
+          [AC_LANG_PROGRAM([[#include <gnutls/gnutls.h>
+                             #include <gnutls/abstract.h>]],
+                           [[gnutls_privkey_t key;
+                             if (gnutls_privkey_init(&key) != GNUTLS_E_SUCCESS) return 1;
+                             int ret = gnutls_privkey_generate(key, GNUTLS_PK_MLDSA44, 0, 0);
+                             gnutls_privkey_deinit(key);
+                             return ret != GNUTLS_E_SUCCESS;]])],
+          [ac_cv_gnutls_mldsa44_works=yes],
+          [ac_cv_gnutls_mldsa44_works=no],
+          [AC_MSG_ERROR([cross compiling; please specify the result of the test with ac_cv_gnutls_mldsa44_works=yes or no])])])
+     AS_IF([test "x$ac_cv_gnutls_mldsa44_works" = "xyes"],
        [AC_DEFINE([HAVE_MLDSA44], [1], [ML-DSA-44 available])
         enable_mldsa44=yes],
        [enable_mldsa44=no])],
