@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // For more information, see <https://www.knot-dns.cz/>
 
-// NOTE: build with 'make' AFTER building .libs/libknot.so in the parent project, otherwise the
-//       program won't be linked correctly
+// NOTE: build with 'make' AFTER configuring and building src/libknot.la in the parent project,
+//       otherwise the program won't be linked correctly
 
 #include <fcntl.h>
 #include <getopt.h>
@@ -159,7 +159,7 @@ static int print_key(const dnssec_key_t *key)
 		}
 	}
 
-	ret = dnssec_pem_from_privkey(key->private_key, &pem);
+	ret = dnssec_pem_from_privkey(key->private_key, &pem, NULL);
 	str_pem = to_hex(pem.data, pem.size, 10);
 	if (ret || str_pem == NULL) {
 		goto finish;
@@ -333,7 +333,7 @@ static dnssec_key_t *load_key(const args_t *args, uint8_t *pem, size_t pemsz)
 	ret |= dnssec_key_set_algorithm(key, args->algo);
 	ret |= dnssec_key_set_flags(key, args->flags);
 	ret |= set_dname(key, args->dname);
-	ret |= dnssec_key_load_pkcs8(key, &(dnssec_binary_t){ .size = pemsz, .data = pem });
+	ret |= dnssec_key_load_pkcs8(key, &(dnssec_binary_t){ .size = pemsz, .data = pem }, NULL);
 	if (ret) {
 		dnssec_key_free(key);
 		return (key = NULL);
@@ -410,7 +410,7 @@ int main(int argc, char **argv)
 		mkdtemp(keystore_path);
 		dnssec_keystore_init_pkcs8(&keystore);
 		dnssec_keystore_init(keystore, keystore_path);
-		dnssec_keystore_open(keystore, keystore_path);
+		dnssec_keystore_open(keystore, keystore_path, NULL);
 		dnssec_keystore_generate(keystore, args.algo, args.keysize, NULL, &key_id);
 
 		dnssec_key_t *key = make_key(&args, keystore, key_id);
