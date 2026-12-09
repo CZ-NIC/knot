@@ -11,6 +11,7 @@
 #include "libknot/dnssec/keyid.h"
 #include "libknot/dnssec/shared/keyid_gnutls.h"
 #include "libknot/dnssec/keystore.h"
+#include "libknot/dnssec/key/privkey.h"
 #include "libknot/dnssec/keystore/internal.h"
 #include "libknot/dnssec/p11/p11.h"
 #include "libknot/dnssec/pem.h"
@@ -316,7 +317,8 @@ static int pkcs11_remove_key(void *_ctx, const char *id)
 	return KNOT_EOK;
 }
 
-static int pkcs11_get_private(void *_ctx, const char *id, gnutls_privkey_t *key_ptr)
+static int pkcs11_get_private(void *_ctx, const char *id, gnutls_privkey_t *key_ptr,
+                              _unused_ gnutls_x509_privkey_t *x509_ptr)
 {
 	pkcs11_ctx_t *ctx = _ctx;
 
@@ -343,10 +345,10 @@ static int pkcs11_get_private(void *_ctx, const char *id, gnutls_privkey_t *key_
 	return KNOT_EOK;
 }
 
-static int pkcs11_set_private(void *ctx, gnutls_privkey_t key)
+static int pkcs11_set_private(void *ctx, gnutls_privkey_t key, gnutls_x509_privkey_t x509)
 {
 	_cleanup_binary_ dnssec_binary_t pem = { 0 };
-	int r = dnssec_pem_from_privkey(key, &pem, NULL);
+	int r = privkey_to_pem(key, x509, NULL, &pem);
 	if (r != KNOT_EOK) {
 		return r;
 	}

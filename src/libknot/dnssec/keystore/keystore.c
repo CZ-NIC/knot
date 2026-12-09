@@ -190,12 +190,13 @@ int dnssec_keystore_get_private(dnssec_keystore_t *store, const char *id,
 	}
 
 	gnutls_privkey_t privkey = NULL;
-	int r = store->functions->get_private(store->ctx, id, &privkey);
+	gnutls_x509_privkey_t x509 = NULL;
+	int r = store->functions->get_private(store->ctx, id, &privkey, &x509);
 	if (r != KNOT_EOK) {
 		return r;
 	}
 
-	r = key_set_private_key(key, privkey);
+	r = key_set_private_key(key, privkey, x509);
 	if (r != KNOT_EOK) {
 		gnutls_privkey_deinit(privkey);
 		return r;
@@ -215,5 +216,5 @@ int dnssec_keystore_set_private(dnssec_keystore_t *store, dnssec_key_t *key)
 		return KNOT_NO_PRIVATE_KEY;
 	}
 
-	return store->functions->set_private(store->ctx, key->private_key);
+	return store->functions->set_private(store->ctx, key->private_key, key->private_x509);
 }

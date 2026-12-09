@@ -11,6 +11,7 @@
 #include "libknot/dnssec/binary.h"
 #include "libknot/errcode.h"
 #include "libknot/dnssec/key.h"
+#include "libknot/dnssec/key/privkey.h"
 #include "libknot/dnssec/pem.h"
 #include "libknot/dnssec/shared/shared.h"
 
@@ -51,34 +52,7 @@ _public_
 int dnssec_pem_to_privkey(const dnssec_binary_t *pem, gnutls_privkey_t *key,
                           const char *password)
 {
-	if (!pem || !key) {
-		return KNOT_EINVAL;
-	}
-
-	gnutls_x509_privkey_t key_x509 = NULL;
-	int r = dnssec_pem_to_x509(pem, &key_x509, password);
-	if (r != KNOT_EOK) {
-		return r;
-	}
-
-	gnutls_privkey_t key_abs = NULL;
-	r = gnutls_privkey_init(&key_abs);
-	if (r != GNUTLS_E_SUCCESS) {
-		gnutls_x509_privkey_deinit(key_x509);
-		return KNOT_ENOMEM;
-	}
-
-	int flags = GNUTLS_PRIVKEY_IMPORT_AUTO_RELEASE;
-	r = gnutls_privkey_import_x509(key_abs, key_x509, flags);
-	if (r != GNUTLS_E_SUCCESS) {
-		gnutls_x509_privkey_deinit(key_x509);
-		gnutls_privkey_deinit(key_abs);
-		return KNOT_ENOMEM;
-	}
-
-	*key = key_abs;
-
-	return KNOT_EOK;
+	return privkey_from_pem(pem, password, key, NULL);
 }
 
 _public_

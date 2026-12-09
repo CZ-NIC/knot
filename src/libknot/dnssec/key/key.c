@@ -74,6 +74,7 @@ static void key_free_internals(dnssec_key_t *key)
 
 	gnutls_privkey_deinit(key->private_key);
 	key->private_key = NULL;
+	key->private_x509 = NULL; // released with private_key
 
 	gnutls_pubkey_deinit(key->public_key);
 	key->public_key = NULL;

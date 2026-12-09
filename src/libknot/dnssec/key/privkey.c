@@ -13,6 +13,7 @@
 #include "libknot/dnssec/key/dnskey.h"
 #include "libknot/dnssec/key/internal.h"
 #include "libknot/dnssec/key/privkey.h"
+#include "libknot/dnssec/pem.h"
 #include "libknot/dnssec/shared/shared.h"
 #include "libknot/dnssec/shared/binary_wire.h"
 
@@ -106,7 +107,8 @@ static int create_public_key(gnutls_privkey_t privkey,
 /*!
  * Load a private key into a DNSSEC key, create a public part if necessary.
  */
-int key_set_private_key(dnssec_key_t *key, gnutls_privkey_t privkey)
+int key_set_private_key(dnssec_key_t *key, gnutls_privkey_t privkey,
+                        gnutls_x509_privkey_t x509)
 {
 	assert(key);
 	assert(privkey);
@@ -124,6 +126,54 @@ int key_set_private_key(dnssec_key_t *key, gnutls_privkey_t privkey)
 	}
 
 	key->private_key = privkey;
+	key->private_x509 = x509;
 
 	return KNOT_EOK;
+}
+
+int privkey_from_pem(const dnssec_binary_t *pem, const char *password,
+                     gnutls_privkey_t *key, gnutls_x509_privkey_t *x509)
+{
+	if (!pem || !key) {
+		return KNOT_EINVAL;
+	}
+
+	gnutls_x509_privkey_t key_x509 = NULL;
+	int r = dnssec_pem_to_x509(pem, &key_x509, password);
+	if (r != KNOT_EOK) {
+		return r;
+	}
+
+	gnutls_privkey_t key_abs = NULL;
+	r = gnutls_privkey_init(&key_abs);
+	if (r != GNUTLS_E_SUCCESS) {
+		gnutls_x509_privkey_deinit(key_x509);
+		return KNOT_ENOMEM;
+	}
+
+	// Without copying, the X.509 key stays valid as long as the private key.
+	int flags = GNUTLS_PRIVKEY_IMPORT_AUTO_RELEASE;
+	r = gnutls_privkey_import_x509(key_abs, key_x509, flags);
+	if (r != GNUTLS_E_SUCCESS) {
+		gnutls_x509_privkey_deinit(key_x509);
+		gnutls_privkey_deinit(key_abs);
+		return KNOT_ENOMEM;
+	}
+
+	*key = key_abs;
+	if (x509 != NULL) {
+		*x509 = key_x509;
+	}
+
+	return KNOT_EOK;
+}
+
+int privkey_to_pem(gnutls_privkey_t key, gnutls_x509_privkey_t x509,
+                   const char *password, dnssec_binary_t *pem)
+{
+	if (x509 != NULL) {
+		return dnssec_pem_from_x509(x509, pem, password);
+	}
+
+	return dnssec_pem_from_privkey(key, pem, password);
 }
