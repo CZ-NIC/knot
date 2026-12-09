@@ -72,7 +72,7 @@ static char *to_hex(const uint8_t *bytes, size_t nbytes, int colwidth)
 
 	size_t nwr, i;
 	for (nwr = 0, i = 0; i < nbytes; ++i) {
-		nwr += sprintf(&buf[nwr], (i % colwidth) ? "0x%02x, " : "\n\t\t0x%02x, ", bytes[i]);
+		nwr += sprintf(&buf[nwr], (i % colwidth) ? " 0x%02x," : "\n\t\t0x%02x,", bytes[i]);
 		assert(nwr < alloced);
 	}
 
