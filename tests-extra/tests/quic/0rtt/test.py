@@ -36,7 +36,7 @@ def resp_check(server, qname, qtype, rdata=None, rcode="NOERROR", ticket_no=1, O
 t = Test(quic=True, tsig=False)
 
 ZONE = "example.com."
-master = t.server("knot")
+master = t.server("knot", xdp_enable=False)
 zone = t.zone(ZONE)
 t.link(zone, master)
 

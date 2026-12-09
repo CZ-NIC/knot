@@ -442,6 +442,9 @@ class Test(object):
         for zone in zones:
             if master not in self.servers:
                 raise Failed("Server is out of testing scope")
+            if ddns and isinstance(master, dnstest.server.Knot) and master.xdp_port is not None:
+                # Knot currently does not support DDNS over XDP.
+                master.xdp_port = None
             master.set_master(zone, slave, ddns, ixfr)
 
             if slave:
