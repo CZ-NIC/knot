@@ -348,7 +348,7 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 		/* Evaluate. */
 		if (should_close) {
 			free_tls_ctx(set, idx);
-			fdset_it_remove(&it);
+			fdset_it_remove(&it, false);
 		}
 	}
 	fdset_it_commit(&it);

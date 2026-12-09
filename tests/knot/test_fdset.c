@@ -85,7 +85,7 @@ int main(int argc, char *argv[])
 		ret = read(fd, &buf, sizeof(buf));
 		ok(ret == 1 && buf == PATTERN1[0], "fdset_it value check");
 
-		fdset_it_remove(&it);
+		fdset_it_remove(&it, false);
 	}
 	fdset_it_commit(&it);
 	ok(fdset_get_length(&fdset) == 2, "fdset size 2");
@@ -110,7 +110,7 @@ int main(int argc, char *argv[])
 		ret = read(fd, &buf, sizeof(buf));
 		ok(ret == 1 && buf == PATTERN2[0], "fdset_it value check");
 
-		fdset_it_remove(&it);
+		fdset_it_remove(&it, false);
 	}
 	fdset_it_commit(&it);
 	ok(fdset_get_length(&fdset) == 1, "fdset size 1");
@@ -118,7 +118,7 @@ int main(int argc, char *argv[])
 	pthread_join(t1, 0);
 	pthread_join(t2, 0);
 
-	ret = fdset_remove(&fdset, 0);
+	ret = fdset_remove(&fdset, 0, false);
 	ok(ret == KNOT_EOK, "fdset remove");
 	close(fds0[1]);
 	ok(fdset_get_length(&fdset) == 0, "fdset size 0");

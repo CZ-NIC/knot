@@ -28,6 +28,7 @@
 #define FDSET_RESIZE_STEP	256
 
 #define FDSET_FLAG_REMOVE	(1 << 0)
+#define FDSET_FLAG_NOCLOSE	(1 << 1)
 
 /*! \brief Set of file descriptors with associated context and timeouts. */
 typedef struct {
@@ -121,14 +122,15 @@ void fdset_clear(fdset_t *set);
 int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx);
 
 /*!
- * \brief Remove and close file descriptor from watched set.
+ * \brief Remove file descriptor from watched set and optionally close it.
  *
- * \param set  Target set.
- * \param idx  Index of the removed fd.
+ * \param set       Target set.
+ * \param idx       Index of the removed fd.
+ * \param no_close  Keep the file descriptor open.
  *
  * \return Error code, KNOT_EOK if success.
  */
-int fdset_remove(fdset_t *set, const unsigned idx);
+int fdset_remove(fdset_t *set, const unsigned idx, bool no_close);
 
 /*!
  * \brief Wait for receive events.
@@ -297,19 +299,19 @@ inline static void fdset_it_next(fdset_it_t *it)
 /*!
  * \brief Remove file descriptor referenced by iterator from watched set.
  *
- * \param it  Target iterator.
- *
- * \return Error code, KNOT_EOK if success.
+ * \param it        Target iterator.
+ * \param no_close  Keep the file descriptor open.
  */
-inline static void fdset_it_remove(fdset_it_t *it)
+inline static void fdset_it_remove(fdset_it_t *it, bool no_close)
 {
 	assert(it);
 
 #if defined(HAVE_EPOLL) || defined(HAVE_KQUEUE)
-	it->set->flags[fdset_it_get_idx(it)] |= FDSET_FLAG_REMOVE;
+	it->set->flags[fdset_it_get_idx(it)] |= FDSET_FLAG_REMOVE |
+	                                        (no_close ? FDSET_FLAG_NOCLOSE : 0);
 	it->dirty++;
 #else
-	(void)fdset_remove(it->set, fdset_it_get_idx(it));
+	(void)fdset_remove(it->set, fdset_it_get_idx(it), no_close);
 	/* Iterator should return on last valid already processed element. */
 	/* On `next` call (in for-loop) will point on first unprocessed. */
 	it->idx--;
