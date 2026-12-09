@@ -127,15 +127,15 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 	return idx;
 }
 
-int fdset_remove(fdset_t *set, const unsigned idx)
+int fdset_remove(fdset_t *set, const unsigned idx, bool no_close)
 {
 	if (set == NULL || idx >= set->n) {
 		return KNOT_EINVAL;
 	}
 
+	// Remove from epoll/kevent
 	const int fd = fdset_get_fd(set, idx);
 #ifdef HAVE_EPOLL
-	/* This is necessary as DDNS duplicates file descriptors! */
 	if (epoll_ctl(set->pfd, EPOLL_CTL_DEL, fd, NULL) != 0) {
 		close(fd);
 		return knot_map_errno();
@@ -147,13 +147,17 @@ int fdset_remove(fdset_t *set, const unsigned idx)
 		return knot_map_errno();
 	}
 #endif
-	close(fd);
 
+	// Close if desired
+	if (!no_close) {
+		close(fd);
+	}
+
+	// Remove from fdset by moving last to pos
 	const unsigned last = set->n - 1;
 	_unused_ const int     last_fd    = fdset_get_fd(set, last);
 	_unused_ const uint8_t last_flags = fdset_get_flags(set, last);
 	set->n--;
-	/* Nothing else if it is the last one. Move last -> i if some remain. */
 	if (idx < last) {
 		memcpy(&set->ctx[set->ctx_count * idx], &set->ctx[set->ctx_count * last],
 		       sizeof(*set->ctx) * set->ctx_count);
@@ -268,8 +272,9 @@ void fdset_it_commit(fdset_it_t *it)
 	 */
 	fdset_t *set = it->set;
 	for (int i = set->n - 1; it->dirty > 0 && i >= 0; --i) {
-		if (fdset_get_flags(set, i) & FDSET_REMOVE_FLAG) {
-			(void)fdset_remove(set, i);
+		uint8_t fl = fdset_get_flags(set, i);
+		if (fl & FDSET_REMOVE_FLAG) {
+			(void)fdset_remove(set, i, fl & FDSET_NOCLOSE_FLAG);
 			it->dirty--;
 		}
 	}
@@ -309,7 +314,7 @@ void fdset_sweep(fdset_t *set, const fdset_sweep_cb_t cb, void *data)
 		/* Check sweep state, remove if requested. */
 		if (set->timeout[idx] > 0 && set->timeout[idx] <= now.tv_sec) {
 			if (cb(set, idx, data) == FDSET_SWEEP) {
-				(void)fdset_remove(set, idx);
+				(void)fdset_remove(set, idx, false);
 				continue;
 			}
 		}
