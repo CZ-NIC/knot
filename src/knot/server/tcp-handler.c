@@ -49,7 +49,14 @@ typedef struct {
 	int idle_timeout;                /*!< [s] TCP idle timeout configuration. */
 	int io_timeout;                  /*!< [ms] TCP send/recv timeout configuration. */
 	struct knot_tls_ctx *tls_ctx;    /*!< DoT answering context. */
+	list_t tls_pending;              /*!< List of bearers with pending incoming TLS data. */
 } tcp_context_t;
+
+typedef struct {
+	node_t n;
+	struct knot_tls_conn *tls;
+	const iface_t *iface;
+} tls_bearer_t;
 
 #define TCP_SWEEP_INTERVAL 2 /*!< [secs] granularity of connection sweeping. */
 
@@ -74,13 +81,27 @@ static void update_tcp_conf(tcp_context_t *tcp)
 	}
 }
 
+static tls_bearer_t **tls_bearer(fdset_t *set, int idx)
+{
+	return (tls_bearer_t **)fdset_ctx(set, idx, 1);
+}
+
+static void free_tls_ctx2(tls_bearer_t *tls_conn)
+{
+	if (tls_conn != NULL) {
+		if (tls_conn->n.next != NULL) {
+			rem_node(&tls_conn->n);
+		}
+		knot_tls_conn_del(tls_conn->tls);
+		free(tls_conn);
+	}
+}
+
 static void free_tls_ctx(fdset_t *set, int idx)
 {
-	void **tls_conn = fdset_ctx(set, idx, 1);
-	if (*tls_conn != NULL) {
-		knot_tls_conn_del(*tls_conn);
-		*tls_conn = NULL;
-	}
+	tls_bearer_t **tls_conn = tls_bearer(set, idx);
+	free_tls_ctx2(*tls_conn);
+	*tls_conn = NULL;
 }
 
 static fdset_sweep_state_t tcp_sweep(fdset_t *set, int idx, _unused_ void *data)
@@ -153,6 +174,20 @@ static unsigned tcp_set_ifaces(const iface_t *ifaces, size_t n_ifaces,
 	}
 
 	return fdset_get_length(fds);
+}
+
+static tls_bearer_t *tls_bearer_new(struct knot_tls_ctx *tls_ctx, int fd, const iface_t *iface)
+{
+	tls_bearer_t *b = calloc(1, sizeof(*b));
+	if (b != NULL) {
+		b->tls = knot_tls_conn_new(tls_ctx, fd);
+		if (b->tls == NULL) {
+			free(b);
+			return NULL;
+		}
+		b->iface = iface;
+	}
+	return b;
 }
 
 static int tcp_handle(tcp_context_t *tcp, knotd_qdata_params_t *params,
@@ -242,7 +277,7 @@ static void tcp_event_accept(tcp_context_t *tcp, unsigned i, const iface_t *ifac
 	}
 }
 
-static int tcp_event_serve_fd(tcp_context_t *tcp, int fd, knot_tls_conn_t **tls_conn, const iface_t *iface)
+static int tcp_event_serve_fd(tcp_context_t *tcp, int fd, tls_bearer_t **tls_conn, const iface_t *iface)
 {
 	/* Get local address. */
 	sockaddr_t *local = (sockaddr_t *)&iface->addr;
@@ -282,12 +317,13 @@ static int tcp_event_serve_fd(tcp_context_t *tcp, int fd, knot_tls_conn_t **tls_
 	if (iface->tls) {
 		assert(tcp->tls_ctx != NULL);
 		if (*tls_conn == NULL) {
-			*tls_conn = knot_tls_conn_new(tcp->tls_ctx, fd);
+			*tls_conn = tls_bearer_new(tcp->tls_ctx, fd, iface);
 			if (*tls_conn == NULL) {
 				return KNOT_ENOMEM;
 			}
+
 		}
-		params_update_tls(&params, *tls_conn);
+		params_update_tls(&params, (*tls_conn)->tls);
 	}
 
 	int ret = tcp_handle(tcp, &params, &tcp->iov[0], &tcp->iov[1]);
@@ -301,7 +337,7 @@ static int tcp_event_serve(tcp_context_t *tcp, unsigned i, const iface_t *iface)
 {
 	int fd = fdset_get_fd(&tcp->set, i);
 
-	int ret = tcp_event_serve_fd(tcp, fd, (knot_tls_conn_t **)fdset_ctx(&tcp->set, i, 1), iface);
+	int ret = tcp_event_serve_fd(tcp, fd, tls_bearer(&tcp->set, i), iface);
 
 	if (ret == KNOT_EOK) {
 		/* Update socket activity timer. */
@@ -309,6 +345,13 @@ static int tcp_event_serve(tcp_context_t *tcp, unsigned i, const iface_t *iface)
 	}
 
 	return ret;
+}
+
+static bool tls_pending(tcp_context_t *tcp, unsigned idx, const iface_t *iface)
+{
+	tls_bearer_t *bear = iface->tls ? *tls_bearer(&tcp->set, idx) : NULL;
+	knot_tls_conn_t *tls = bear != NULL ? bear->tls : NULL;
+	return knot_tls_pending(tls);
 }
 
 static void tcp_wait_for_events(tcp_context_t *tcp)
@@ -321,10 +364,29 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 
 	/* If throttled, temporarily ignore new TCP connections. */
 	unsigned offset = tcp->is_throttled ? tcp->client_threshold : 0;
+	int poll_timeout = TCP_SWEEP_INTERVAL * 1000;
+
+	/* Unlikely: process events on TLS pending data. */
+	tls_bearer_t *pend, *nxt;
+	WALK_LIST_DELSAFE(pend, nxt, tcp->tls_pending) {
+		int fd = pend->tls->fd;
+		if (tcp_event_serve_fd(tcp, fd, &pend, pend->iface) != KNOT_EOK) {
+			free_tls_ctx2(pend);
+			close(fd);
+		} else if (!knot_tls_pending(pend->tls)) {
+			rem_node(&pend->n);
+			int ret = fdset_add(&tcp->set, fd, FDSET_POLLIN, (void *)pend->iface);
+			if (ret < 0) {
+				free_tls_ctx2(pend);
+				close(fd);
+			}
+		}
+		poll_timeout = 0;
+	}
 
 	/* Wait for events. */
 	fdset_it_t it;
-	(void)fdset_poll(set, &it, offset, TCP_SWEEP_INTERVAL * 1000);
+	(void)fdset_poll(set, &it, offset, poll_timeout);
 
 	/* Mark the time of last poll call. */
 	tcp->last_poll_time = time_now();
@@ -348,6 +410,9 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 			   closed connection :-( */
 			} else if (tcp_event_serve(tcp, idx, iface) != KNOT_EOK) {
 				should_close = true;
+			} else if (tls_pending(tcp, idx, iface)) {
+				fdset_it_remove(&it, true);
+				add_tail(&tcp->tls_pending, &(*tls_bearer(&tcp->set, idx))->n);
 			}
 		}
 
@@ -393,6 +458,7 @@ int tcp_master(dthread_t *thread)
 		.is_throttled = false,
 		.thread_id = thread_id,
 	};
+	init_list(&tcp.tls_pending);
 	knot_layer_init(&tcp.layer, &mm, process_query_layer());
 
 	/* Create iovec abstraction. */
@@ -468,6 +534,7 @@ finish:
 		free_tls_ctx(&tcp.set, i);
 	}
 	fdset_clear(&tcp.set);
+	assert(EMPTY_LIST(tcp.tls_pending)); // TODO remove?
 
 	return ret;
 }
