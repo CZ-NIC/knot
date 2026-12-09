@@ -25,6 +25,7 @@ static int fdset_resize(fdset_t *set, const unsigned size)
 
 	MEM_RESIZE(set->ctx, size * set->ctx_count);
 	MEM_RESIZE(set->timeout, size);
+	MEM_RESIZE(set->flags, size);
 #if defined(HAVE_EPOLL) || defined(HAVE_KQUEUE)
 	MEM_RESIZE(set->ev, size);
 #else
@@ -71,6 +72,7 @@ void fdset_clear(fdset_t *set)
 
 	free(set->ctx);
 	free(set->timeout);
+	free(set->flags);
 #if defined(HAVE_EPOLL) || defined(HAVE_KQUEUE)
 	free(set->ev);
 	free(set->recv_ev);
@@ -98,6 +100,7 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 		set->ctx[set->ctx_count * idx + i] = NULL;
 	}
 	set->timeout[idx] = 0;
+	set->flags[idx] = 0;
 #ifdef HAVE_EPOLL
 	set->ev[idx].data.fd = fd;
 	set->ev[idx].events = events;
@@ -136,15 +139,6 @@ int fdset_remove(fdset_t *set, const unsigned idx)
 		return knot_map_errno();
 	}
 #elif HAVE_KQUEUE
-	/* Return delete flag back to original filter number. */
-#if defined(__NetBSD__)
-	if ((signed short)set->ev[idx].filter < 0)
-#else
-	if (set->ev[idx].filter >= 0)
-#endif
-	{
-		set->ev[idx].filter = ~set->ev[idx].filter;
-	}
 	set->ev[idx].flags = EV_DELETE;
 	if (kevent(set->pfd, &set->ev[idx], 1, NULL, 0, NULL) < 0) {
 		close(fd);
@@ -159,6 +153,7 @@ int fdset_remove(fdset_t *set, const unsigned idx)
 		memcpy(&set->ctx[set->ctx_count * idx], &set->ctx[set->ctx_count * last],
 		       sizeof(*set->ctx) * set->ctx_count);
 		set->timeout[idx] = set->timeout[last];
+		set->flags[idx] = set->flags[last];
 #if defined(HAVE_EPOLL) || defined (HAVE_KQUEUE)
 		set->ev[idx] = set->ev[last];
 #ifdef HAVE_EPOLL
@@ -271,16 +266,7 @@ void fdset_it_commit(fdset_it_t *it)
 	 */
 	fdset_t *set = it->set;
 	for (int i = set->n - 1; it->dirty > 0 && i >= 0; --i) {
-#ifdef HAVE_EPOLL
-		if (set->ev[i].events == FDSET_REMOVE_FLAG)
-#else
-#if defined(__NetBSD__)
-		if ((signed short)set->ev[i].filter < 0)
-#else
-		if (set->ev[i].filter >= 0)
-#endif
-#endif
-		{
+		if (set->flags[i] & FDSET_FLAG_REMOVE) {
 			(void)fdset_remove(set, i);
 			it->dirty--;
 		}
