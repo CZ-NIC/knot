@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "config.h"
 #include "contrib/base64.h"
 #include "libknot/dnssec/key.h"
 #include "libknot/dnssec/key/internal.h"
