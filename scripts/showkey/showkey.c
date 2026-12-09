@@ -17,7 +17,6 @@
 #include "config.h"
 #include "contrib/base64.h"
 #include "libknot/dnssec/key.h"
-#include "libknot/dnssec/key/internal.h"
 #include "libknot/libknot.h"
 
 #ifdef HAVE_MLDSA44
@@ -117,7 +116,7 @@ static char *dname_wire_str(const knot_dname_t *dname)
 	return out;
 }
 
-static int print_key(const dnssec_key_t *key)
+static int print_key(const dnssec_key_t *key, const dnssec_binary_t *pem)
 {
 	int ret = KNOT_EOK;
 
@@ -130,7 +129,6 @@ static int print_key(const dnssec_key_t *key)
 	dnssec_binary_t ds[3]     = { 0 };
 	char *str_ds[3]           = { 0 };
 	char *txt_ds[3]           = { 0 };
-	dnssec_binary_t pem       = { 0 };
 	uint8_t *dnskey_base64    = NULL;
 
 	uint8_t algo    = dnssec_key_get_algorithm(key);
@@ -160,9 +158,11 @@ static int print_key(const dnssec_key_t *key)
 		}
 	}
 
-	ret = dnssec_pem_from_privkey(key->private_key, &pem, NULL);
-	str_pem = to_hex(pem.data, pem.size, 10);
-	if (ret || str_pem == NULL) {
+	// Print the PEM as is. Re-exporting it via GnuTLS could change its format,
+	// e.g. an ML-DSA key would lose its seed.
+	str_pem = to_hex(pem->data, pem->size, 10);
+	if (str_pem == NULL) {
+		ret = KNOT_ENOMEM;
 		goto finish;
 	}
 
@@ -224,7 +224,7 @@ static int print_key(const dnssec_key_t *key)
 	       txt_dname, keytag, algo, txt_ds[0],
 	       txt_dname, keytag, algo, txt_ds[1],
 	       txt_dname, keytag, algo, txt_ds[2],
-	       (int)pem.size, pem.data,
+	       (int)pem->size, pem->data,
 	       str_dname,
 	       flags,
 	       proto,
@@ -238,7 +238,7 @@ static int print_key(const dnssec_key_t *key)
 	       ds[1].size, str_ds[1],
 	       ds[2].size, str_ds[2],
 	       keysz,
-	       pem.size, str_pem);
+	       pem->size, str_pem);
 
 finish:
 	free(key_id);
@@ -246,7 +246,6 @@ finish:
 	free(txt_dname);
 	free(str_pubkey);
 	free(str_pem);
-	free(pem.data);
 	free(dnskey_base64);
 	for (int i = 0; i < 3; ++i) {
 		free(ds[i].data);
@@ -416,12 +415,24 @@ int main(int argc, char **argv)
 
 		dnssec_key_t *key = make_key(&args, keystore, key_id);
 
-		if (key != NULL) {
-			ret = print_key(key);
+		// read the PEM file as stored by the keystore
+		char *pem_path = NULL;
+		size_t pemsz = 0;
+		uint8_t *pem = NULL;
+		if (key_id != NULL && asprintf(&pem_path, "%s/%s.pem", keystore_path, key_id) != -1) {
+			pem = mmap_file(pem_path, &pemsz);
+		}
+
+		if (key != NULL && pem != NULL) {
+			ret = print_key(key, &(dnssec_binary_t){ .size = pemsz, .data = pem });
 		} else {
 			fputs("error constructing key\n", stderr);
 		}
 
+		if (pem != NULL) {
+			munmap(pem, pemsz);
+		}
+		free(pem_path);
 		dnssec_keystore_remove(keystore, key_id);
 		free(key_id);
 		dnssec_key_free(key);
@@ -434,7 +445,7 @@ int main(int argc, char **argv)
 		dnssec_key_t *key = load_key(&args, pem, pemsz);
 
 		if (key != NULL) {
-			ret = print_key(key);
+			ret = print_key(key, &(dnssec_binary_t){ .size = pemsz, .data = pem });
 		} else {
 			fputs("error loading key\n", stderr);
 		}
