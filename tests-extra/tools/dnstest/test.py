@@ -101,6 +101,8 @@ class Test(object):
 
         Context().test = self
 
+        self.tcpdump_proc = None
+
     def _check_port(self, port):
         if not port:
             return False
@@ -718,3 +720,20 @@ class Test(object):
                        stdout=DEVNULL, stderr=DEVNULL)
         except CalledProcessError as e:
             raise Failed("Failed to generate CA")
+
+    def start_tcpdump(self, *ports):
+        pcap = os.path.join(self.out_dir, "traffic.pcap")
+        fout = os.path.join(self.out_dir, "tcpdump.out")
+        ferr = os.path.join(self.out_dir, "tcpdump.err")
+
+        port_filter = " or ".join("port %i" % p for p in ports if p)
+
+        cmd = setpriv_prefix(params.xdp_tcpdump_caps) + \
+              ["tcpdump", "-i", "lo", "-U", "-w", pcap, port_filter]
+
+        with open(ferr, "a") as err, open(fout, "a") as out:
+            self.tcpdump_proc = Popen(cmd, stdout=out, stderr=err)
+
+    def stop_tcpdump(self):
+        if self.tcpdump_proc:
+            self.tcpdump_proc.terminate()

@@ -44,14 +44,7 @@ t.start()
 
 master.zone_wait(zone)
 
-tcpdump_pcap = t.out_dir + "/traffic.pcap"
-tcpdump_fout = t.out_dir + "/tcpdump.out"
-tcpdump_ferr = t.out_dir + "/tcpdump.err"
-
-tcpdump_proc = subprocess.Popen(["tcpdump", "-i", "lo", "-w", tcpdump_pcap,
-                                 "port", str(master.tls_port)],
-                                stdout=open(tcpdump_fout, mode="a"),
-                                stderr=open(tcpdump_ferr, mode="a"))
+t.start_tcpdump(master.tls_port)
 
 try:
     # A simple query, which is allowed as early data.
@@ -71,6 +64,6 @@ try:
     resp = master.dig(ZONE, "AAAA")
     resp.check(nordata="::127")
 finally:
-    tcpdump_proc.terminate()
+    t.stop_tcpdump()
 
 t.end()

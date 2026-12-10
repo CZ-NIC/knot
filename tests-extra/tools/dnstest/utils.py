@@ -8,6 +8,7 @@ import sys
 import time
 
 from dnstest.context import Context
+import dnstest.params
 
 SEP = "------------------------------------"
 
@@ -152,3 +153,10 @@ def compare_sections(section1, srv1name, section2, srv2name, name):
 def clear_line():
     if sys.stdout.isatty():
         print("\r\x1b[K", end='')
+
+def setpriv_prefix(caps):
+    if dnstest.params.xdp:
+        return [dnstest.params.xdp_setpriv_bin,
+                "--inh-caps=" + caps, "--ambient-caps=" + caps]
+    else:
+        return []

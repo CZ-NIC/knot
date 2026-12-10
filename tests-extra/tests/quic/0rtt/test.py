@@ -71,6 +71,6 @@ try:
     resp = master.dig(ZONE, "AAAA")
     resp.check(nordata="::127")
 finally:
-    tcpdump_proc.terminate()
+    t.stop_tcpdump()
 
 t.end()
