@@ -136,8 +136,9 @@ static int schedule_trigger(zone_t *zone, ctl_args_t *args, zone_event_type_t ev
 	return ret;
 }
 
-static void ctl_log_conf_data(knot_ctl_data_t *data)
+static void ctl_log_conf_data(ctl_args_t *args)
 {
+	knot_ctl_data_t *data = (knot_ctl_data_t *)args->data;
 	if (data == NULL) {
 		return;
 	}
@@ -148,7 +149,8 @@ static void ctl_log_conf_data(knot_ctl_data_t *data)
 	const char *val = (*data)[KNOT_CTL_IDX_DATA];
 
 	if (section != NULL) {
-		log_ctl_debug("control, config item '%s%s%s%s%s%s%s%s'", section,
+		log_ctl_debug("control, thread %d, config item '%s%s%s%s%s%s%s%s'",
+		              args->thread_idx, section,
 		              (id   != NULL ? "["  : ""),
 		              (id   != NULL ? id   : ""),
 		              (id   != NULL ? "]"  : ""),
@@ -2395,7 +2397,7 @@ static int ctl_conf_read(ctl_args_t *args, ctl_cmd_t cmd)
 		const char *key1 = args->data[KNOT_CTL_IDX_ITEM];
 		const char *id   = args->data[KNOT_CTL_IDX_ID];
 
-		ctl_log_conf_data(&args->data);
+		ctl_log_conf_data(args);
 
 		switch (cmd) {
 		case CTL_CONF_READ:
@@ -2441,7 +2443,7 @@ static int ctl_conf_modify(ctl_args_t *args, ctl_cmd_t cmd)
 		const char *id   = args->data[KNOT_CTL_IDX_ID];
 		const char *data = args->data[KNOT_CTL_IDX_DATA];
 
-		ctl_log_conf_data(&args->data);
+		ctl_log_conf_data(args);
 
 		switch (cmd) {
 		case CTL_CONF_SET:
