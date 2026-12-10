@@ -77,6 +77,7 @@ typedef struct zone_backup_ctx {
 	knot_backup_format_t backup_format; // the backup format version used
 	time_t init_time;                   // time when the current backup operation has started
 	int zone_count;                     // count of backed up zones
+	unsigned ctl_thread;                // thread number of calling CTL thread (for logging)
 } zone_backup_ctx_t;
 
 typedef struct {
@@ -87,7 +88,7 @@ typedef struct {
 extern const backup_filter_list_t backup_filters[];
 
 int zone_backup_init(bool restore_mode, knot_backup_params_t filters, bool forced,
-                     const char *backup_dir,
+                     const char *backup_dir, unsigned ctl_thread,
                      size_t kasp_db_size, size_t timer_db_size, size_t journal_db_size,
                      size_t catalog_db_size, zone_backup_ctx_t **out_ctx);
 

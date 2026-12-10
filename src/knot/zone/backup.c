@@ -57,7 +57,7 @@ static void _backup_swap(zone_backup_ctx_t *ctx, void **local, void **remote)
 #define MISSING_FROM_BACKUP(request, stored) (((request) ^ (stored)) & (request))
 
 int zone_backup_init(bool restore_mode, knot_backup_params_t filters, bool forced,
-                     const char *backup_dir,
+                     const char *backup_dir, unsigned ctl_thread,
                      size_t kasp_db_size, size_t timer_db_size, size_t journal_db_size,
                      size_t catalog_db_size, zone_backup_ctx_t **out_ctx)
 {
@@ -76,6 +76,7 @@ int zone_backup_init(bool restore_mode, knot_backup_params_t filters, bool force
 	ctx->in_backup = 0; // Just to be sure.
 	ctx->arch_match = true;
 	ctx->forced = forced;
+	ctx->ctl_thread = ctl_thread;
 	ctx->backup_format = BACKUP_VERSION;
 	ctx->backup_global = false;
 	ctx->readers = 1;
@@ -548,8 +549,8 @@ static int backup_quic_file(zone_backup_ctx_t *ctx, char *file, char *subdir,
 	} else if (!required && ret == KNOT_ENOENT) {
 		ret = KNOT_EOK;
 	} else {
-		log_ctl_error("control, QUIC %s file %s failed (%s)", desc,
-		              ctx->restore_mode ? "restore" : "backup",
+		log_ctl_error("control, thread %d, QUIC %s file %s failed (%s)",
+		              ctx->ctl_thread, desc, ctx->restore_mode ? "restore" : "backup",
 		              knot_strerror(ret));
 	}
 done:
@@ -606,7 +607,8 @@ int backup_quic(zone_backup_ctx_t *ctx, bool quic_on)
 	}
 
 	if (log_auto || log_key) {
-		log_ctl_info("control, QUIC %s%s%s%s%s %s '%s'",
+		log_ctl_info("control, thread %d, QUIC %s%s%s%s%s %s '%s'",
+		             ctx->ctl_thread,
 		             log_auto ? str_auto : "",
 		             (log_auto && log_key) ? ", " : "",
 		             log_key ? str_key : "",
