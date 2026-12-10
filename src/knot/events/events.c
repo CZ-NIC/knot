@@ -214,7 +214,8 @@ static void event_wrap(worker_task_t *task)
 
 	pthread_mutex_lock(&events->mx);
 	zone_event_type_t type = get_next_event(events);
-	if (!valid_event(type)) {
+	if (!valid_event(type) ||
+	    event_get_time(events, type) > time(NULL)) { // occasionally, a scheduler fires superfluously due to 2x reschedule + race, or due to 32-bit millis counter overflow/wrap
 		events->running = 0;
 		pthread_mutex_unlock(&events->mx);
 		return;
