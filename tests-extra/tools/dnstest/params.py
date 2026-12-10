@@ -56,6 +56,8 @@ xdp_runtests_caps = "+sys_admin,+net_admin,+net_raw,+bpf,+sys_resource"
 xdp_knotd_caps = "+sys_admin,+net_admin,+net_raw,+ipc_lock,+sys_ptrace"
 xdp_lsof_caps = "+sys_ptrace,+dac_override"
 
+xdp_tcpdump_caps = "+net_raw"
+
 # KNOT_SETPRIV_XDP - binary for setting capabilities
 xdp_setpriv_bin = get_binary("KNOT_SETPRIV_XDP", "./xdp_setpriv")
 
