@@ -238,7 +238,7 @@ inline static unsigned fdset_it_get_idx(const fdset_it_t *it)
 #ifdef HAVE_EPOLL
 	return it->ptr->data.u64;
 #elif HAVE_KQUEUE
-	return ((uintptr_t)it->ptr->udata  & TOP8BITS_MASK));
+	return ((uintptr_t)it->ptr->udata  & TOP8BITS_MASK);
 #else
 	return it->idx;
 #endif
