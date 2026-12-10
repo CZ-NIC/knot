@@ -123,6 +123,12 @@ static int schedule_trigger(zone_t *zone, ctl_args_t *args, zone_event_type_t ev
 		}
 
 		ret = zone_events_schedule_blocking(zone, event, flags, &args->timeout);
+
+		if (ret == KNOT_CTL_ETIMEOUT) {
+			log_ctl_zone_warning(zone->name, "control, thread %d, command '%s' failed (%s)",
+			                     args->thread_idx, args->data[KNOT_CTL_IDX_CMD],
+			                     knot_strerror(ret));
+		}
 	} else {
 		zone_events_schedule_now_flags(zone, event, flags);
 	}
