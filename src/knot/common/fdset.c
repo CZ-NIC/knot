@@ -88,7 +88,7 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 		return KNOT_EINVAL;
 	}
 
-	if ((uint64_t)set->n >= TOP8BITS_MASK) {
+	if ((uint64_t)set->n >= TOP8BITS_MASK || fd < 0 || (uint64_t)fd >= TOP8BITS_MASK) {
 		return KNOT_ELIMIT;
 	}
 
@@ -155,8 +155,8 @@ int fdset_remove(fdset_t *set, const unsigned idx, bool no_close)
 
 	// Remove from fdset by moving last to pos
 	const unsigned last = set->n - 1;
-	_unused_ const int     last_fd    = fdset_get_fd(set, last);
-	_unused_ const uint8_t last_flags = fdset_get_flags(set, last);
+	_unused_ const int       last_fd    = fdset_get_fd(set, last);
+	_unused_ const uintptr_t last_flags = fdset_get_flags(set, last); // beware the type, if uint8_t, the subsequent left shift would zero it out!
 	set->n--;
 	if (idx < last) {
 		memcpy(&set->ctx[set->ctx_count * idx], &set->ctx[set->ctx_count * last],
