@@ -2486,6 +2486,7 @@ typedef enum {
 	CTL_LOCK_SRV_R  = (1 << 0), // Can run in parallel with other R commands.
 	CTL_LOCK_SRV_W  = (1 << 1), // Cannot run in parallel with other commands.
 	CTL_LOCK_SRV_E  = (1 << 2), // Cannot run in parallel with evsched freezing/resuming routines in main thr.
+	CTL_LOCK_SRV_B  = (1 << 3), // A blocking-mode command.
 } ctl_lock_flag_t;
 
 typedef struct {
@@ -2608,6 +2609,12 @@ static int ctl_lock(server_t *server, ctl_lock_flag_t flags, struct timespec *ts
 		pthread_mutex_unlock(&server->ctl_lock_ex);
 	}
 
+	if (ret == 0 && (flags & CTL_LOCK_SRV_B)) {
+		pthread_mutex_lock(&server->ctl_blk_lock);
+		(server->ctl_blk_cnt)++;
+		pthread_mutex_unlock(&server->ctl_blk_lock);
+	}
+
 	return (ret != 0 ? KNOT_EBUSY : KNOT_EOK);
 }
 
@@ -2618,6 +2625,14 @@ static void ctl_unlock(server_t *server, ctl_lock_flag_t flags)
 	if ((flags & CTL_LOCK_SRV_E)) {
 		pthread_mutex_unlock(&server->ctl_lock_ex);
 	}
+
+	if ((flags & CTL_LOCK_SRV_B)) {
+		pthread_mutex_lock(&server->ctl_blk_lock);
+		assert(server->ctl_blk_cnt > 0);
+		(server->ctl_blk_cnt)--;
+		pthread_cond_signal(&server->ctl_blk_cond);
+		pthread_mutex_unlock(&server->ctl_blk_lock);
+	}
 }
 
 int ctl_exec(ctl_cmd_t cmd, ctl_args_t *args)
@@ -2626,16 +2641,19 @@ int ctl_exec(ctl_cmd_t cmd, ctl_args_t *args)
 		return KNOT_EINVAL;
 	}
 
+	ctl_lock_flag_t flags = cmd_table[cmd].locks;
+	flags |= (ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING)) ?
+	           CTL_LOCK_SRV_B : 0;
 	args->timeout = time_now_opt(CLOCK_REALTIME, conf()->cache.ctl_timeout);
 
-	int ret = ctl_lock(args->server, cmd_table[cmd].locks, &args->timeout);
+	int ret = ctl_lock(args->server, flags, &args->timeout);
 	if (ret != KNOT_EOK) {
 		ctl_send_error(args, knot_strerror(ret));
 		return ret;
 	}
 
 	ret = cmd_table[cmd].fcn(args, cmd);
-	ctl_unlock(args->server, cmd_table[cmd].locks);
+	ctl_unlock(args->server, flags);
 
 	return ret;
 }

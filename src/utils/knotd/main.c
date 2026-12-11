@@ -355,9 +355,17 @@ static int event_loop(server_t *server, const char *socket, bool daemonize,
 			reload_t mode = ATOMIC_GET(server->catalog_upd_signal) ?
 			                RELOAD_CATALOG : RELOAD_FULL;
 			ATOMIC_SET(server->catalog_upd_signal, false);
+
+			pthread_mutex_lock(&server->ctl_blk_lock);
+			while (server->ctl_blk_cnt > 0) {
+				pthread_cond_wait(&server->ctl_blk_cond, &server->ctl_blk_lock);
+			}
+
 			pthread_mutex_lock(&server->ctl_lock_ex);
 			server_update_zones(server, mode, true);
 			pthread_mutex_unlock(&server->ctl_lock_ex);
+
+			pthread_mutex_unlock(&server->ctl_blk_lock);
 		}
 		if (signals_req_stop) {
 			break;
