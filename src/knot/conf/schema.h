@@ -230,6 +230,7 @@ enum {
 	UNSAFE_DNSKEY     = (1 << 1),
 	UNSAFE_NSEC       = (1 << 2),
 	UNSAFE_EXPIRED    = (1 << 3),
+	UNSAFE_PRIVKEY    = (1 << 4),
 };
 
 enum {

@@ -65,6 +65,7 @@ static const knot_lookup_t unsafe_operation[] = {
 	{ UNSAFE_DNSKEY,     "no-update-dnskey" },
 	{ UNSAFE_NSEC,       "no-update-nsec" },
 	{ UNSAFE_EXPIRED,    "no-update-expired" },
+	{ UNSAFE_PRIVKEY,    "privkey-missing" },
 	{ 0, NULL }
 };
 

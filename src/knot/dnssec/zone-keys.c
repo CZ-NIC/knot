@@ -563,6 +563,11 @@ static int load_private_keys(kdnssec_ctx_t *ctx, zone_keyset_t *keyset)
 		case KNOT_EOK:
 		case KNOT_EEXIST:
 			break;
+		case KNOT_ENOENT:
+			if (ctx->policy->unsafe & UNSAFE_PRIVKEY) {
+				continue;
+			}
+			// FALLTHROUGH
 		default:
 			log_zone_error(ctx->zone->dname,
 			               "DNSSEC, key %d, failed to load private key (%s)",
