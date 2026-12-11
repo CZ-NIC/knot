@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <urcu.h>
 
+#include "contrib/macros.h"
 #include "libknot/libknot.h"
 #include "knot/common/log.h"
 #include "knot/events/events.h"
@@ -183,7 +184,8 @@ static void reschedule(zone_events_t *events, bool mx_handover)
 
 	pthread_mutex_unlock(&events->mx);
 
-	int ret = evsched_schedule(events->event, diff * 1000);
+	/* Avoid uint32 overflow of milliseconds, event_wrap() re-checks and reschedules. */
+	int ret = evsched_schedule(events->event, MIN(diff, UINT32_MAX / 1000) * 1000);
 
 	pthread_mutex_unlock(&events->reschedule_lock);
 
@@ -214,10 +216,13 @@ static void event_wrap(worker_task_t *task)
 
 	pthread_mutex_lock(&events->mx);
 	zone_event_type_t type = get_next_event(events);
-	if (!valid_event(type) ||
-	    event_get_time(events, type) > time(NULL)) { // occasionally, a scheduler fires superfluously due to 2x reschedule + race, or due to 32-bit millis counter overflow/wrap
+	/* The scheduler may fire prematurely (e.g. a race of two reschedules,
+	 * clock step back, long timer clamping). Don't run the event early,
+	 * just plan it again. */
+	if (!valid_event(type) || event_get_time(events, type) > time(NULL)) {
 		events->running = 0;
 		pthread_mutex_unlock(&events->mx);
+		reschedule(events, false); // no-op if no valid event
 		return;
 	}
 	pthread_cond_t *blocking = events->blocking[type];
