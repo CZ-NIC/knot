@@ -2174,7 +2174,7 @@ DNSSEC policy configuration.
      cds-digest-type: sha256 | sha384
      dnskey-management: full | incremental
      offline-ksk: BOOL
-     unsafe-operation: none | no-check-keyset | no-update-dnskey | no-update-nsec | no-update-expired ...
+     unsafe-operation: none | no-check-keyset | no-update-dnskey | no-update-nsec | no-update-expired | privkey-missing ...
 
 .. _policy_id:
 
@@ -2703,6 +2703,7 @@ Possible values:
 - ``no-update-nsec`` – Don't maintain/update NSEC/NSEC3 chain. Leave all the records
   as they are in the zone.
 - ``no-update-expired`` – Don't update expired RRSIGs.
+- ``privkey-missing`` – Continue loading keys and signing routines if some private keys are missing.
 
 Multiple values may be specified.
 
