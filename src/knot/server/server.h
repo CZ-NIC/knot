@@ -129,9 +129,14 @@ typedef struct server {
 	bool quic_active;
 	bool tls_active;
 
-	/*! \brief Mutex protecting simultaneous access from concurrent CTL threads. */
+	/*! \brief Mutexes protecting simultaneous access from concurrent CTL threads. */
 	pthread_rwlock_t ctl_lock;   // general protection of many ctl-accessed resources, including zonedb (which is not RCU-protected from ctl!)
 	pthread_mutex_t ctl_lock_ex; // exclusive lock of event/evsched freezing/resuming between main thread (catalog) and ctl (reload et al.)
+
+	/*! \brief A mutex protected counter of active blocking-mode CTL commands. */
+	int ctl_blk_cnt;              // count of blocking-mode CTL commands in progress
+	pthread_mutex_t ctl_blk_lock; // the lock protecting ctl_blk_cnt
+	pthread_cond_t ctl_blk_cond;
 
 	/*! \brief Pending changes to catalog member zones, update indication. */
 	catalog_update_t catalog_upd;
