@@ -362,6 +362,12 @@ def release_privileges(uid, gid):
         os.unshare(os.CLONE_NEWUSER)
         LIBC.become_unprivileged(uid, gid)
 
+def _run(cmd):
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise dnstest.utils.Failed(res.stderr.strip() or res.stdout.strip())
+    return res
+
 def setup_outer_namespace():
     uid, gid = os.getuid(), os.getgid()
 
@@ -380,10 +386,12 @@ def setup_outer_namespace():
         LIBC.set_dumpable(1)
         LIBC.become_root(uid, gid)
 
-    res = subprocess.run(["ip", "link", "set", "lo", "up"],
-                         capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        raise dnstest.utils.Failed(res.stderr.strip() or res.stdout.strip())
+    _run(["ip", "link", "set", "lo", "up"])
+    for i in range(2, 5):
+        addr = f"127.0.0.{i}"
+        _run(["ip", "addr", "add", f"{addr}/32", "dev", "lo"])
+        _run(["ip", "route", "change", "local", addr, "dev", "lo", "table",
+              "local", "proto", "kernel", "scope", "host", "src", "127.0.0.1"])
 
     # This is required exclusively for test cases that depend on external
     # ALIAS targets to resolve them locally.

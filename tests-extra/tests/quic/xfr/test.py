@@ -58,13 +58,7 @@ t.gen_ca()
 
 t.start()
 
-tcpdump_pcap = t.out_dir + "/traffic.pcap"
-tcpdump_fout = t.out_dir + "/tcpdump.out"
-tcpdump_ferr = t.out_dir + "/tcpdump.err"
-
-tcpdump_proc = subprocess.Popen(["tcpdump", "-i", "lo", "-w", tcpdump_pcap,
-                                 "port", str(master.quic_port), "or", "port", str(slave.quic_port)],
-                                stdout=open(tcpdump_fout, mode="a"), stderr=open(tcpdump_ferr, mode="a"))
+t.start_tcpdump(master.quic_port, slave.quic_port)
 
 try:
     # Check initial AXFR without cert-key-based authentication
@@ -127,7 +121,7 @@ try:
     serials = upd_check_zones(master, slave, rnd_zones, serials)
 
 finally:
-    tcpdump_proc.terminate()
+    t.stop_tcpdump()
 
 if not master.log_search("QUIC/0-RTT") or not slave.log_search("QUIC/0-RTT"):
     set_err("0-RTT NOT WORKING")

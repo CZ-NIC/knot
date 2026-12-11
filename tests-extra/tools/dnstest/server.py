@@ -229,9 +229,7 @@ class Server(object):
 
     def _setpriv_prefix(self, caps):
         if params.xdp_setpriv_bin and params.xdp and getattr(self, "xdp_port", None) is not None:
-            return [params.xdp_setpriv_bin,
-                    "--inh-caps=" + caps,
-                    "--ambient-caps=" + caps]
+            return setpriv_prefix(caps)
         return []
 
     def _check_socket(self, proto, port):

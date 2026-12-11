@@ -556,6 +556,7 @@ int quic_ctx_connect(quic_ctx_t *ctx, int sockfd, struct addrinfo *dst_addr)
 				WARN("QUIC, failed to send");
 				return KNOT_ECONNABORTED;
 			}
+			continue;
 		} else if (ret < 0) {
 			return knot_map_errno();
 		}

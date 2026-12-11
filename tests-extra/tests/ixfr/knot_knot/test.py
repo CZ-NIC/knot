@@ -12,8 +12,9 @@ use_unix = random.choice([True, False])
 master_address = os.path.join(t.out_dir, "master.sock") if use_unix else None
 slave_address = os.path.join(t.out_dir, "slave.sock") if use_unix else None
 
-master = t.server("knot", address=master_address)
-slave = t.server("knot", address=slave_address)
+xdp_enable = not use_unix
+master = t.server("knot", address=master_address, xdp_enable=xdp_enable)
+slave = t.server("knot", address=slave_address, xdp_enable=xdp_enable)
 zones = t.zone_rnd(5, records=50) + t.zone("records.")
 
 t.link(zones, master, slave, ixfr=True)

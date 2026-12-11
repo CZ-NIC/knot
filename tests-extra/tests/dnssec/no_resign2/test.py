@@ -21,7 +21,7 @@ t.start()
 
 serial = master.zone_wait(zone)
 
-master.random_ddns(zone, allow_empty=False)
+master.random_ddns(zone, allow_ns=False, allow_empty=False)
 
 serial = master.zone_wait(zone, serial)
 
