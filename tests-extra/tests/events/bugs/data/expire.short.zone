@@ -1,0 +1,4 @@
+$ORIGIN expire.short.
+@	3600 IN SOA	ns1 ns1 1 3600 300 20 3600 ; expire = 20 s
+@	3600 IN NS	ns1
+ns1	3600 IN A	1.1.2.2
