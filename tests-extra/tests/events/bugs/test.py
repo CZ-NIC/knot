@@ -5,7 +5,9 @@
 from dnstest.test import Test
 from dnstest.utils import *
 
-TEST_CASES = [ "RESCHEDULE_MANY", "MILLIS_WRAP" ]
+TEST_CASES = [ "RESCHEDULE_MANY", "MILLIS_WRAP", "EXPIRE_ON_TIME" ]
+
+SHORT_EXPIRE = 20
 
 t = Test()
 
@@ -20,6 +22,7 @@ t.start()
 slave.zones_wait(zones)
 
 errorsA = 0
+errorsB = 0
 
 if "RESCHEDULE_MANY" in TEST_CASES:
     slave.ctl("zone-freeze")
@@ -40,5 +43,24 @@ if "MILLIS_WRAP" in TEST_CASES:
         set_err("Expired B %d" % (errorsB - errorsA))
     slave.zones_wait(zone_wrap)
     slave.ctl("zone-thaw %s" % zone_wrap[0].name)
+
+if "EXPIRE_ON_TIME" in TEST_CASES:
+    master.ctl("-f zone-flush", wait=True)
+    for z in zones:
+        master.zones[z.name].zfile.update_soa(expire=SHORT_EXPIRE)
+    master.ctl("zone-reload")
+    t.sleep(2)
+
+    slave.ctl("zone-freeze", wait=True)
+    for i in range(160):
+        slave.ctl("zone-notify")
+    t.sleep(SHORT_EXPIRE)
+
+    expiredC = slave.log_search_count("zone expired")
+    if expiredC - errorsB < len(zones):
+        set_err("Expired C %d < %d" % ((expiredC - errorsB), len(zones)))
+
+    slave.ctl("zone-thaw")
+    slave.zones_wait(zones)
 
 t.stop()
