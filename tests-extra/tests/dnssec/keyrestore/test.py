@@ -11,6 +11,7 @@ from dnstest.utils import *
 import os
 import re
 import time
+import random
 
 import dns.dnssec
 
@@ -189,5 +190,65 @@ master.ctl("zone-thaw " + zone.name)
 wait_for(master, zone.name, "DNSKEY", 2, 20)
 master.ctl("zone-flush " + zone.name, wait=True)
 master.zone_verify(zone)
+
+# TEST CASE 4: LOST KSK DURING KSK ROLL-OVER
+
+DELETE_NEW = random.choice([False, True])
+SUBMIT_FIRST = random.choice([False, True])
+detail_log("-----------\nKSK roll-over KSK loss, DELETE_NEW: %s, SUBMIT_FIRST: %s\n-----------" % (DELETE_NEW, SUBMIT_FIRST))
+master.conf_ss("submission", zones).timeout = 500
+
+_, keys, _ = Keymgr.run_check(master.confile, zone.name, "list")
+for k in keys.splitlines():
+    if "ksk=yes" in k:
+        ksk = k.split()[0] # not equal to newksk as that one promoted to CSK and rolled-over scheme to new KSK+ZSK pair
+        PARENT_DS_KEYTAG = listline2keytag(k)
+
+master.ctl("zone-key-rollover %s ksk" % zone.name)
+wait_for(master, zone.name, "DNSKEY", 3, 20)
+
+_, keys, _ = Keymgr.run_check(master.confile, zone.name, "list")
+for k in keys.splitlines():
+    if "ksk=yes" in k and k.split()[0] != ksk:
+        newksk = k.split()[0]
+        KEYTAG_NEW = listline2keytag(k)
+
+t.sleep(6)
+
+if SUBMIT_FIRST:
+    master.ctl("zone-ksk-submitted %s +ttl 5" % zone.name)
+
+privkey_del(master, newksk if DELETE_NEW else ksk)
+serial = master.zone_wait(zone)
+
+up = master.update(zone)
+up.add("fail", 0, "TXT", "no private KSK roll-over")
+up.send("SERVFAIL")
+
+reconf_manual(master, zone, False, "privkey-missing")
+up = master.update(zone)
+up.add("pass2", 0, "TXT", "zone update working unsafe without operable KSK during roll")
+up.send("NOERROR")
+serial = master.zone_wait(zone, serial)
+check_dnssec(master, zone)
+
+if SUBMIT_FIRST and DELETE_NEW:
+    # revert the roll-over and set PARENT_DS_KEYTAG to oldKSK
+    Keymgr.run_check(master.confile, zone.name, "set", ksk, "retire_active=0", "retire=0", "remove=0")
+    Keymgr.run_check(master.confile, zone.name, "set", newksk, "retire=+5", "remove=+5")
+elif SUBMIT_FIRST and not DELETE_NEW:
+    # just wait for the roll-over to complete
+    PARENT_DS_KEYTAG = KEYTAG_NEW
+elif not SUBMIT_FIRST and DELETE_NEW:
+    # revert the started but not-far-gone roll-over
+    Keymgr.run_check(master.confile, zone.name, "delete", newksk)
+elif not SUBMIT_FIRST and not DELETE_NEW:
+    master.ctl("zone-ksk-submitted %s +ttl 5" % zone.name)
+    PARENT_DS_KEYTAG = KEYTAG_NEW
+
+reconf_manual(master, zone, False, None)
+wait_for(master, zone.name, "DNSKEY", 2, 20)
+master.zone_verify(zone)
+check_dnssec(master, zone)
 
 t.end()
