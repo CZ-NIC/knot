@@ -1,10 +1,12 @@
 # Based on https://netfuture.ch/2020/05/multi-arch-docker-image-easy/
 #
-# Example: make -f Makefile.docker docker-multiarch (TAG=latest)
+# Example: make -f Makefile.docker docker-multiarch (TAG=latest) (DOCKERFILE=../Dockerfile)
+# Example: make -f Makefile.docker docker-multiarch DOCKERFILE=../Dockerfile.mldsa44 BRANCHTAG= RELTAG= DATETAG= TAG=mldsa44
 
 REGISTRY	= cznic
 BASETAG		= ${REGISTRY}/knot
 PLATFORMS	= linux/amd64,linux/arm64/v8
+DOCKERFILE	= ../Dockerfile
 
 ARGS		= --build-arg FASTPARSER=enable --build-arg CHECK=disable
 
@@ -25,7 +27,7 @@ QEMUDETECT	= /proc/sys/fs/binfmt_misc/qemu-m68k
 docker-multiarch: qemu buildx docker-multiarch-builder
 	docker login
 	docker buildx build --no-cache --builder docker-multiarch --pull --push ${LABEL} \
-	                    --platform ${PLATFORMS} ${ARGS} ${BRANCHTAG} ${RELTAG} ${DATETAG} ${EXTRATAG} ..
+	                    --platform ${PLATFORMS} -f ${DOCKERFILE} ${ARGS} ${BRANCHTAG} ${RELTAG} ${DATETAG} ${EXTRATAG} ..
 
 qemu: ${QEMUDETECT}
 ${QEMUDETECT}:

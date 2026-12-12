@@ -1,0 +1,169 @@
+## Intermediate stage ##
+FROM debian:trixie-slim AS builder
+
+# Custom GnuTLS with leancrypto (PQC) support
+ARG GNUTLS_VERSION=3.8.14
+ARG GNUTLS_SHA256=7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a
+ARG LEANCRYPTO_VERSION=1.9.1
+ARG LEANCRYPTO_SHA256=c3fe73e0e164d69e8c88c64b1649513f8e4f41c2f541614a9c4298f6368aa194
+ARG CRYPTO_PREFIX=/opt
+ENV PKG_CONFIG_PATH=${CRYPTO_PREFIX}/lib64/pkgconfig
+
+# Environment
+ENV BUILD_PKGS=" \
+    autoconf \
+    automake \
+    ca-certificates \
+    curl \
+    gcc \
+    libbpf-dev \
+    libedit-dev \
+    libfstrm-dev \
+    libgmp-dev \
+    libgnutls28-dev \
+    libhiredis-dev \
+    libidn2-dev \
+    liblmdb-dev \
+    libmaxminddb-dev \
+    libmnl-dev \
+    libnghttp2-dev \
+    libngtcp2-crypto-gnutls-dev \
+    libngtcp2-dev \
+    libp11-kit-dev \
+    libprotobuf-c-dev \
+    libsystemd-dev \
+    libtasn1-6-dev \
+    libtool \
+    liburcu-dev \
+    libxdp-dev \
+    make \
+    meson \
+    nettle-dev \
+    pkg-config \
+    protobuf-c-compiler \
+    protobuf-compiler \
+    xz-utils"
+
+# Install dependencies
+RUN apt-get update && \
+    apt-get install -yqq ${BUILD_PKGS}
+
+# Build leancrypto (static, linked into GnuTLS)
+WORKDIR /leancrypto-src
+RUN curl -fsSLo leancrypto.tar.gz https://github.com/smuellerDD/leancrypto/archive/refs/tags/v${LEANCRYPTO_VERSION}.tar.gz && \
+    echo "${LEANCRYPTO_SHA256}  leancrypto.tar.gz" | sha256sum -c - && \
+    tar xf leancrypto.tar.gz --strip-components=1 && \
+    meson setup build --buildtype=release \
+                      -Ddefault_library=static \
+                      --prefix=${CRYPTO_PREFIX} \
+                      --libdir=lib64 && \
+    meson compile -C build && \
+    meson install -C build
+
+# Build GnuTLS with leancrypto
+WORKDIR /gnutls-src
+RUN curl -fsSLo gnutls.tar.xz https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-${GNUTLS_VERSION}.tar.xz && \
+    echo "${GNUTLS_SHA256}  gnutls.tar.xz" | sha256sum -c - && \
+    tar xf gnutls.tar.xz --strip-components=1 && \
+    ./configure --prefix=${CRYPTO_PREFIX} \
+                --libdir=${CRYPTO_PREFIX}/lib64 \
+                --with-leancrypto \
+                --with-included-unistring \
+                --disable-libdane \
+                --disable-doc \
+                --disable-tests \
+                --disable-tools \
+                --disable-static && \
+    make -j$(grep -c ^processor /proc/cpuinfo) && \
+    make install && \
+    echo ${CRYPTO_PREFIX}/lib64 > /etc/ld.so.conf.d/00-custom-gnutls.conf && \
+    ldconfig
+
+# Build the project
+COPY . /knot-src
+WORKDIR /knot-src
+ARG FASTPARSER=disable
+RUN autoreconf -if && \
+    CFLAGS="-g -O2 -DNDEBUG -D_FORTIFY_SOURCE=3 -fstack-protector-strong" \
+    ./configure --prefix=/ \
+                --with-rundir=/rundir \
+                --with-storage=/storage \
+                --with-configdir=/config \
+                --with-module-dnstap=yes \
+                --${FASTPARSER}-fastparser \
+                --enable-quic \
+                --enable-redis \
+                --enable-dnstap \
+                --disable-static \
+                --disable-documentation && \
+    make -j$(grep -c ^processor /proc/cpuinfo)
+
+# Run unittests if requested and install the project
+ARG CHECK=disable
+RUN if [ "$CHECK" = "enable" ]; then make -j$(grep -c ^processor /proc/cpuinfo) check; fi && \
+    make install DESTDIR=/tmp/knot-install
+
+## Final stage ##
+FROM debian:trixie-slim
+LABEL maintainer="Knot DNS <knot-dns@labs.nic.cz>"
+
+# Environment
+ENV RUNTIME_PKGS=" \
+    dbus \
+    libbpf1 \
+    libedit2 \
+    libfstrm0 \
+    libgmp10 \
+    libgnutls30t64 \
+    libhiredis1.1.0 \
+    libhogweed6t64 \
+    libidn2-0 \
+    liblmdb0 \
+    libmaxminddb0 \
+    libmnl0 \
+    libnettle8t64 \
+    libnghttp2-14 \
+    libngtcp2-crypto-gnutls8 \
+    libngtcp2-16 \
+    libp11-kit0 \
+    libprotobuf-c1 \
+    libtasn1-6 \
+    liburcu8t64 \
+    libxdp1"
+
+# Install the custom GnuTLS (takes precedence over the system one)
+COPY --from=builder /opt/lib64/libgnutls.so.30.* /opt/lib64/
+COPY --from=builder /etc/ld.so.conf.d/00-custom-gnutls.conf /etc/ld.so.conf.d/
+
+# Install dependencies and create knot user and group
+ARG UID=53
+RUN apt-get update && \
+    apt-get install -yqq ${RUNTIME_PKGS} adduser && \
+    rm -rf /var/lib/apt/lists/* && \
+    ldconfig && \
+    adduser --quiet --system --group --no-create-home --home /storage --uid=${UID} knot && \
+    install -o knot -g knot -d /config /rundir /storage
+
+# Copy artifacts
+# `COPY --from=builder /tmp/knot-install/ /` doesn't work with DOCKER_BUILDKIT=1 under buildx
+COPY --from=builder /tmp/knot-install/bin/     /bin/
+COPY --from=builder /tmp/knot-install/config/  /config/
+COPY --from=builder /tmp/knot-install/include/ /include/
+COPY --from=builder /tmp/knot-install/lib/     /lib/
+COPY --from=builder /tmp/knot-install/sbin/    /sbin/
+
+# Prepare configurations for optional D-Bus signaling
+COPY --from=builder /knot-src/distro/common/system-local.conf /etc/dbus-1/
+COPY --from=builder /knot-src/distro/common/cz.nic.knotd.conf /usr/share/dbus-1/system.d/
+RUN mkdir -p /run/dbus
+
+# Expose port
+EXPOSE 53/udp
+EXPOSE 53/tcp
+EXPOSE 853/udp
+EXPOSE 853/tcp
+
+# Prepare shared directories
+VOLUME /config
+VOLUME /rundir
+VOLUME /storage
