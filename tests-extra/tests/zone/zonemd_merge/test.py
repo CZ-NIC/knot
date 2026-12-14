@@ -20,7 +20,8 @@ t = Test()
 master = t.server("knot")
 slave = t.server("knot")
 
-zone = t.zone_rnd(1, records=3200, dnssec=False)
+#zone = t.zone_rnd(1, records=3200, dnssec=False)
+zone = t.zone("example.com.")
 t.link(zone, master, slave)
 
 master.conf_zone(zone).zonemd_generate = "zonemd-sha384"

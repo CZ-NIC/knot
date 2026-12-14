@@ -12,6 +12,7 @@
 #include "knot/dnssec/zone-nsec.h"
 #include "libknot/libknot.h"
 #include "contrib/qp-trie/trie.h"
+#include "contrib/zis2_tree.h"
 
 /*!
  * \brief Destroys all RRSets in a node.
@@ -466,8 +467,18 @@ int zone_contents_cow(zone_contents_t *from, zone_contents_t **to)
 	ATOMIC_INIT(contents->dnssec_expire, 0);
 	pthread_rwlock_init(&contents->xfrout_lock, NULL);
 
+	memcpy(&contents->digest, &from->digest, sizeof(contents->digest));
+	memset(&from->digest, 0, sizeof(from->digest));
+
 	*to = contents;
 	return KNOT_EOK;
+}
+
+void zone_contents_clear_zonemd_trees(zone_contents_t *c)
+{
+	for (int i = 0; i < ARRAY_SIZE(c->digest); i++) {
+		zis2_tree_free(c->digest[i].ctx);
+	}
 }
 
 void zone_contents_free(zone_contents_t *contents)
@@ -485,6 +496,8 @@ void zone_contents_free(zone_contents_t *contents)
 
 	ATOMIC_DEINIT(contents->dnssec_expire);
 	pthread_rwlock_destroy(&contents->xfrout_lock);
+
+	zone_contents_clear_zonemd_trees(contents);
 
 	free(contents);
 }

@@ -103,7 +103,7 @@ static zis2_char_t *node_hashable_start(const zis2_tree_t *t, const zis2_node_t 
 
 static size_t node_hashable_length(const zis2_tree_t *t, const zis2_node_t *n)
 {
-	return (t->has_bitmap ? BITMAP_SIZE : 0) + (n->capacity * t->hash_len);
+	return (t->has_bitmap ? BITMAP_SIZE : 0) + (n->size * t->hash_len);
 }
 
 #define node_foreach(t, n, iter_name) \
