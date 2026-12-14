@@ -50,6 +50,9 @@ typedef enum __attribute__((packed)) {
 	ZONE_EVFLAG_RESIGN           = (1 << 2),
 	ZONE_EVFLAG_ZSKROLL          = (1 << 3),
 	ZONE_EVFLAG_KSKROLL          = (1 << 4),
+	// freeze/thaw
+	ZONE_EVFLAG_UPD_FREEZE       = (1 << 2),
+	ZONE_EVFLAG_XFR_FREEZE       = (1 << 3),
 } zone_evflag_t;
 
 typedef struct zone_events {
