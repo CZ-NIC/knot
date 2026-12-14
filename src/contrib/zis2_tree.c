@@ -215,9 +215,9 @@ static int node_realloc(zis2_tree_t *t, zis2_node_t **pn, zis2_size_t new_capaci
 	}
 	*pn = nnew;
 	if (isbranch(t, nnew)) {
-		zis2_node_t *node0before = node_child(t, nnew, 0);
+		zis2_node_t **node0before = node_pchild(t, nnew, 0);
 		nnew->capacity = new_capacity;
-		zis2_node_t *node0after = node_child(t, nnew, 0);
+		zis2_node_t **node0after = node_pchild(t, nnew, 0);
 		memmove(node0after, node0before, nnew->size * sizeof(*node0before));
 	} else {
 		nnew->capacity = new_capacity;

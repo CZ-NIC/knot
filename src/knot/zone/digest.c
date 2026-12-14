@@ -129,6 +129,10 @@ int zone_contents_digest(zone_contents_t *contents,
 	}
 
 	zone_contents_digest_t *dctx = &contents->digest[validate];
+	if (contents == NULL) {
+		dctx = &update->new_cont->digest[validate];
+	}
+
 	if (algorithm != dctx->algorithm || scheme != dctx->scheme) {
 		zone_contents_digest_clear(dctx);
 		dctx->algorithm = algorithm;
@@ -149,9 +153,20 @@ int zone_contents_digest(zone_contents_t *contents,
 	int ret = KNOT_EOK;
 	if (scheme == ZONEMD_SCHEME_SIMPLE) {
 		ret = dnssec_digest_init(algorithm, (dnssec_digest_ctx_t **)&dctx->ctx);
-	} else if (scheme == ZONEMD_SCHEME_MERKLE3 && dctx->ctx == NULL) {
-		dctx->ctx = zis2_tree_new(3, dnssec_digest_length(algorithm), true, NULL);
-		ret = dctx->ctx == NULL ? KNOT_ENOMEM : KNOT_EOK;
+		if (ret != KNOT_EOK) {
+			goto finish;
+		}
+	} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
+		if (dctx->ctx == NULL) {
+			dctx->ctx = zis2_tree_new(3, dnssec_digest_length(algorithm), true, NULL);
+			if (dctx->ctx == NULL) {
+				ret = KNOT_ENOMEM;
+				goto finish;
+			}
+			((zis2_tree_t *)dctx->ctx)->algorithm = algorithm;
+		} else if (((zis2_tree_t *)dctx->ctx)->algorithm != algorithm) {
+			incremental = false;
+		}
 	}
 
 	if (incremental) {
@@ -203,6 +218,7 @@ int zone_contents_digest(zone_contents_t *contents,
 		assert(0);
 		ret = KNOT_EINVAL;
 	}
+finish:
 	free(ctx.buf);
 	return ret;
 }
@@ -287,16 +303,18 @@ static bool check_duplicate_schalg(const knot_rdataset_t *zonemd, int check_upto
 
 int zone_contents_digest_verify(zone_contents_t *contents, struct zone_update *update, bool ignore_dnssec)
 {
-	if (contents == NULL) {
-		return KNOT_EEMPTYZONE;
+	if ((contents == NULL) == (update == NULL)) {
+		return KNOT_EINVAL;
 	}
 
-	knot_rdataset_t *zonemd = node_rdataset(contents->apex, KNOT_RRTYPE_ZONEMD);
+	const zone_contents_t *relevant = (contents == NULL ? update->new_cont : contents);
+
+	knot_rdataset_t *zonemd = node_rdataset(relevant->apex, KNOT_RRTYPE_ZONEMD);
 	if (zonemd == NULL) {
 		return KNOT_ENOENT;
 	}
 
-	uint32_t soa_serial = zone_contents_serial(contents);
+	uint32_t soa_serial = zone_contents_serial(relevant);
 
 	knot_rdata_t *rr = zonemd->rdata, *supported = NULL;
 	for (int i = 0; i < zonemd->count; i++) {
