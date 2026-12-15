@@ -1444,7 +1444,7 @@ static bool zone_update_it_find_rrset(zone_update_it_t *it)
 static void zone_update_it_find_nonempty(zone_update_it_t *it)
 {
 	memset(&it->cur_rr, 0, sizeof(it->cur_rr));
-	while (!zone_update_it_finished(it) && zone_update_it_find_rrset(it)) {
+	while (!zone_update_it_finished(it) && zone_update_it_find_rrset(it) && !it->have_soa_first) {
 		knot_rdataset_clear(&it->buf, NULL);
 		zone_node_t *n = zone_tree_it_val(&it->tree_it);
 		it->ret = rrset_foreach(n, it->subtract_counterpart, it->node_pos, KNOT_RRTYPE_ANY, &it->buf, &it->cur_rr);
