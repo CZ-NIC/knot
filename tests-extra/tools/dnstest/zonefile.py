@@ -277,6 +277,10 @@ class ZoneFile(object):
         with open(self.path, "a") as file:
             file.write("%s IN TXT %s\n" % (owner, rdata))
 
+    def append_rr(self, owner, rdtype, rdata):
+        with open(self.path, "a") as file:
+            file.write("%s %s %s\n" % (owner, rdtype, rdata))
+
     def gen_rnd_ddns(self, ddns, allow_ns=True):
         '''Walk zonefile, randomly mark some records to be removed by ddns and some added'''
 
