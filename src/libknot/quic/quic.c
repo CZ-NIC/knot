@@ -406,6 +406,23 @@ static int recv_stream_rst(ngtcp2_conn *conn, int64_t stream_id, uint64_t final_
                            uint64_t app_error_code, void *user_data, void *stream_user_data)
 {
 	(void)final_size;
+	knot_quic_conn_t *ctx = (knot_quic_conn_t *)user_data;
+
+	// RFC 9250 4.3.1: a client resetting its stream abandons the transaction,
+	// and the server MUST say so with a RESET_STREAM of its own, unless it has
+	// already sent its whole answer and the FIN (once that is acknowledged,
+	// ngtcp2 sends no reset either). The stream's state, and an answer still
+	// queued on it, go in stream_closed(): the transaction is not continued.
+	if (ngtcp2_conn_is_server(conn)) {
+		knot_quic_stream_t *s = knot_quic_conn_get_stream(ctx, stream_id, false);
+		list_t *obs = (s != NULL) ? (list_t *)&s->outbufs : NULL;
+		bool answered = (obs != NULL && !EMPTY_LIST(*obs) && s->unsent_obuf == NULL);
+		if (!answered && ngtcp2_conn_shutdown_stream_write(conn, 0, stream_id,
+		                         KNOT_QUIC_ERR_REQUEST_CANCELLED) != 0) {
+			return NGTCP2_ERR_CALLBACK_FAILURE;
+		}
+	}
+
 	return stream_closed(conn, NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET,
 	                     stream_id, app_error_code, user_data, stream_user_data);
 }
