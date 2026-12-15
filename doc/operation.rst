@@ -1465,10 +1465,10 @@ If needed, the *"trash bin"* can be emptied at will with ``keymgr trash-discard`
    Contents of the *"trash bin*" is not part of :ref:`online backup<Online backup>`
    and restore.
 
-.. _Cleanup of removed legacy DNSSEC keys:
+.. _DNSSEC legacy key cleanup:
 
-Cleanup of removed legacy DNSSEC keys
-=====================================
+DNSSEC legacy key cleanup
+=========================
 
 In Knot DNS releases prior to 3.6.0, removed DNSSEC keys weren't moved to the "trash
 bin", and with the exception of automatic rollover, they weren't deleted from the
