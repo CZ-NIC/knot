@@ -19,6 +19,7 @@
 typedef enum {
 	NET_BIND_NONLOCAL = (1 << 0), //!< Allow to bind unavailable address.
 	NET_BIND_MULTIPLE = (1 << 1), //!< Allow to bind address multiple times.
+	NET_BIND_NODELAY  = (1 << 2), //!< Disable Nagle's algorithm (TCP only).
 } net_bind_flag_t;
 
 /*!

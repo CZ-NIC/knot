@@ -185,6 +185,15 @@ int net_bound_socket(int type, const struct sockaddr_storage *addr,
 	}
 #endif
 
+	/* Disable Nagle's algorithm, inherited by accepted connections. */
+	if ((flags & NET_BIND_NODELAY) && addr->ss_family != AF_UNIX && type == SOCK_STREAM) {
+		ret = sockopt_enable(sock, IPPROTO_TCP, TCP_NODELAY);
+		if (ret != KNOT_EOK) {
+			close(sock);
+			return ret;
+		}
+	}
+
 	/* Don't bind IPv4 for IPv6 any address. */
 	if (addr->ss_family == AF_INET6) {
 		ret = sockopt_enable(sock, IPPROTO_IPV6, IPV6_V6ONLY);
