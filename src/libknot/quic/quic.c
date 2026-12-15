@@ -1054,6 +1054,7 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 		knot_quic_obuf_t *uo = conn->streams[si].unsent_obuf;
 		if (uo == NULL) {
 			si++;
+			stream_msgs = 0;
 			continue;
 		}
 
@@ -1075,6 +1076,7 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 			if (si > 0) { // otherwise conn->streams_first incremented inside knot_quic_conn_stream_free, leading to jump to the next stream without si++
 				si++;
 			}
+			stream_msgs = 0;
 			continue;
 		}
 		if (ret < 0) {
@@ -1090,7 +1092,8 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 			knot_quic_stream_mark_sent(conn, stream_id, sent);
 		}
 
-		if (stream_msgs >= max_msgs / conn->streams_count) {
+		int64_t streams_left = conn->streams_count - si - 1, msgs_left = max_msgs - sent_msgs;
+		if (streams_left > 0 && stream_msgs >= MAX(1, msgs_left / streams_left)) {
 			stream_msgs = 0;
 			si++; // if this stream is sending too much, give chance to other streams
 		}
