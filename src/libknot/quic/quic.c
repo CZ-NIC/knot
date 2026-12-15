@@ -1047,6 +1047,7 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 	int ret = 1;
 	for (int64_t si = 0; si < conn->streams_count && sent_msgs < max_msgs; /* NO INCREMENT */) {
 		int64_t stream_id = 4 * (conn->streams_first + si);
+		_unused_ int64_t streams_first_orig = conn->streams_first;
 
 		ngtcp2_ssize sent = 0;
 		size_t uf = conn->streams[si].unsent_offset;
@@ -1070,7 +1071,10 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 			// stream's answer, until the client gave the connection up.
 			knot_quic_conn_stream_free(conn, stream_id);
 			ret = 1;
-			si++;
+			assert((si == 0) == (streams_first_orig < conn->streams_first));
+			if (si > 0) { // otherwise conn->streams_first incremented inside knot_quic_conn_stream_free, leading to jump to the next stream without si++
+				si++;
+			}
 			continue;
 		}
 		if (ret < 0) {
