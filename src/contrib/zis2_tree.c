@@ -18,7 +18,8 @@
 #endif
 
 #define INITIAL_CAPACITY 8
-#define BITMAP_SIZE 32
+#define HAS_BITMAP (false)
+#define BITMAP_SIZE (HAS_BITMAP ? 32 : 0)
 
 /*
  * Tree structure:
@@ -42,12 +43,12 @@ static bool isbranch(const zis2_tree_t *t, const zis2_node_t *n)
 
 static size_t node_alloc_size(const zis2_tree_t *t, zis2_size_t capacity, zis2_size_t depth)
 {
-	return sizeof(zis2_node_t) + (t->has_bitmap ? BITMAP_SIZE : 0) + (capacity * t->hash_len) + (isbranch_depth(t, depth) ? (capacity * sizeof(zis2_node_t *)) : 0);
+	return sizeof(zis2_node_t) + BITMAP_SIZE + (capacity * t->hash_len) + (isbranch_depth(t, depth) ? (capacity * sizeof(zis2_node_t *)) : 0);
 }
 
 static size_t node_bitmap_size(const zis2_tree_t *t, const zis2_node_t *n)
 {
-	return (t->has_bitmap && isbranch(t, n)) ? BITMAP_SIZE : 0;
+	return isbranch(t, n) ? BITMAP_SIZE : 0;
 }
 
 static zis2_char_t *node_bitmap(const zis2_tree_t *t, const zis2_node_t *n)
@@ -103,7 +104,7 @@ static zis2_char_t *node_hashable_start(const zis2_tree_t *t, const zis2_node_t 
 
 static size_t node_hashable_length(const zis2_tree_t *t, const zis2_node_t *n)
 {
-	return (t->has_bitmap ? BITMAP_SIZE : 0) + (n->size * t->hash_len);
+	return BITMAP_SIZE + (n->size * t->hash_len);
 }
 
 #define node_foreach(t, n, iter_name) \
@@ -289,7 +290,7 @@ static int node_add(zis2_tree_t *t, zis2_node_t **pn, const zis2_char_t *hash)
 		zis2_node_t **addto = node_pchild(t, n, at);
 		*addto = add;
 		ret = node_add(t, addto, hash);
-		if (ret == 0 && t->has_bitmap) {
+		if (ret == 0 && HAS_BITMAP) {
 			node_bitmap_set(t, n, hash[n->depth], true);
 		}
 	} else {
@@ -324,10 +325,7 @@ static int node_rem(zis2_tree_t *t, zis2_node_t **pn, const zis2_char_t *hash)
 		node_shrink(t, n, at);
 	}
 
-	if (n->size > 0) {
-		//node_leaf_fix(t, n);
-	}
-	if (isbranch(t, n) && t->has_bitmap) {
+	if (isbranch(t, n) && HAS_BITMAP) {
 		node_bitmap_set(t, n, hash[n->depth], false);
 	}
 	if (n->capacity >= n->size * 2 + 2 && n->capacity >= 2 * INITIAL_CAPACITY) {
@@ -418,14 +416,14 @@ static int node_check(zis2_tree_t *t, zis2_node_t *n)
 	return 0;
 }
 
-zis2_tree_t *zis2_tree_new(zis2_size_t depth, zis2_size_t hash_len, bool has_bitmap, struct knot_mm *mm)
+zis2_tree_t *zis2_tree_new(zis2_size_t depth, zis2_size_t hash_len, int algorithm, struct knot_mm *mm)
 {
 	size_t asize = sizeof(zis2_tree_t) + hash_len;
 	zis2_tree_t *t = mm_calloc(mm, 1, asize);
 	if (t != NULL) {
 		t->depth = depth;
 		t->hash_len = hash_len;
-		t->has_bitmap = has_bitmap;
+		t->algorithm = algorithm;
 		t->alloc_size = asize;
 		t->mm = mm;
 		t->root = node_new(t, 0, 0);
@@ -506,7 +504,7 @@ static void node_print(zis2_tree_t *t, zis2_node_t *n, zis2_char_t *n_hash, bool
 	printf("* [%02x] ", n->order);
 
 	if (isbranch(t, n)) {
-		if (t->has_bitmap) {
+		if (HAS_BITMAP) {
 			printf("b:");
 			print_hash(node_bitmap(t, n), node_bitmap_size(t, n));
 			printf(" ");

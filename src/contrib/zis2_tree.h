@@ -35,7 +35,6 @@ typedef struct zis2_tree {
 	zis2_size_t hash_len;
 	size_t alloc_size;
 	int algorithm;
-	bool has_bitmap;
 	bool no_same_leaf;
 	zis2_node_t *root;
 	struct knot_mm *mm;
@@ -47,12 +46,12 @@ typedef struct zis2_tree {
  *
  * \param depth          Desired tree depth.
  * \param hash_len       Length of inserted hashes.
- * \param has_bitmap     Should the branch nodes contain a bitmap?
+ * \param algorithm      Opaque info about algorithm used for later cross-check.
  * \param mm             Optional: memory allocation pool.
  *
  * \return New tree or NULL if error.
  */
-zis2_tree_t *zis2_tree_new(zis2_size_t depth, zis2_size_t hash_len, bool has_bitmap, struct knot_mm *mm);
+zis2_tree_t *zis2_tree_new(zis2_size_t depth, zis2_size_t hash_len, int algorithm, struct knot_mm *mm);
 
 /*!
  * \brief Free the tree including all its contents.
@@ -97,6 +96,14 @@ int zis2_tree_hash(zis2_tree_t *tree, zis2_hash_cb hash_fun, void *hf_ctx, zis2_
 inline static bool zis2_tree_empty(const zis2_tree_t *tree)
 {
 	return tree == NULL || tree->root->size == 0;
+}
+
+/*!
+ * \brief Getter for tree alorithm.
+ */
+inline static bool zis2_tree_algorithm(const zis2_tree_t *tree)
+{
+	return tree == NULL ? 0 : tree->algorithm;
 }
 
 /*!

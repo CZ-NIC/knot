@@ -25,7 +25,9 @@ typedef struct {
 
 void zone_contents_digest_clear(zone_contents_digest_t *dig)
 {
-	if (dig->scheme == ZONEMD_SCHEME_MERKLE3) {
+	if (dig->scheme == ZONEMD_SCHEME_SIMPLE) {
+		dnssec_digest_clear(dig->ctx);
+	} else if (dig->scheme == ZONEMD_SCHEME_MERKLE3) {
 		zis2_tree_free(dig->ctx);
 	}
 	memset(dig, 0, sizeof(*dig));
@@ -158,13 +160,12 @@ int zone_contents_digest(zone_contents_t *contents,
 		}
 	} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
 		if (dctx->ctx == NULL) {
-			dctx->ctx = zis2_tree_new(3, dnssec_digest_length(algorithm), true, NULL);
+			dctx->ctx = zis2_tree_new(3, dnssec_digest_length(algorithm), algorithm, NULL);
 			if (dctx->ctx == NULL) {
 				ret = KNOT_ENOMEM;
 				goto finish;
 			}
-			((zis2_tree_t *)dctx->ctx)->algorithm = algorithm;
-		} else if (((zis2_tree_t *)dctx->ctx)->algorithm != algorithm) {
+		} else if (zis2_tree_algorithm(dctx->ctx) != algorithm) {
 			incremental = false;
 		}
 	}
@@ -200,17 +201,14 @@ int zone_contents_digest(zone_contents_t *contents,
 	}
 
 	if (ret != KNOT_EOK) {
-		if (scheme == ZONEMD_SCHEME_SIMPLE) {
-			dnssec_digest_clear(dctx->ctx);
-		} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
-			zone_contents_digest_clear(dctx);
-		}
+		zone_contents_digest_clear(dctx);
 		free(ctx.buf);
 		return ret;
 	}
 
 	if (scheme == ZONEMD_SCHEME_SIMPLE) {
 		ret = dnssec_digest_finish2(dctx->ctx, out);
+		dctx->ctx = NULL;
 	} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
 		ret = zis2_tree_hash(dctx->ctx, hash_cb, NULL, out);
 	} else {

@@ -21,6 +21,11 @@ static int hash_uint32_add(uint8_t *res, const uint8_t *input, size_t inlen, voi
 	return 0;
 }
 
+static uint32_t bitmaps(uint32_t x)
+{
+	return HAS_BITMAP ? x : 0;
+}
+
 int main(int argc, char *argv[])
 {
 	uint64_t out_hash = 0;
@@ -28,41 +33,41 @@ int main(int argc, char *argv[])
 
 	plan_lazy();
 
-	zis2_tree_t *t = zis2_tree_new(3, 4, true, NULL);
+	zis2_tree_t *t = zis2_tree_new(3, 4, 0, NULL);
 	assert(t != NULL);
 
 	uint8_t first[4] = { 1, 2 };
 	ok(0 == zis2_tree_add(t, first), "add first");
 	ok(0 == zis2_tree_hash(t, hash_uint32_add, NULL, oh), "rehash ok");
-	is_int(*(uint32_t *)first + 6 /* bitmaps */, out_hash, "first hash");
+	is_int(*(uint32_t *)first + bitmaps(6), out_hash, "first hash");
 	ok(0 == zis2_tree_check(t), "first tree ok");
 
 	uint8_t second[4] = { 1, 3 };
 	ok(0 == zis2_tree_add(t, second), "add second");
 	ok(0 == zis2_tree_hash(t, hash_uint32_add, NULL, oh), "rehash ok");
-	is_int(*(uint32_t *)first + *(uint32_t *)second + 6 + 8, out_hash, "second hash");
+	is_int(*(uint32_t *)first + *(uint32_t *)second + bitmaps(6 + 8), out_hash, "second hash");
 	ok(0 == zis2_tree_check(t), "second tree ok");
 
 	uint8_t third[4] = { 2, 3 };
 	ok(0 == zis2_tree_add(t, third), "add third");
 	ok(0 == zis2_tree_hash(t, hash_uint32_add, NULL, oh), "rehash ok");
-	is_int(*(uint32_t *)first + *(uint32_t *)second + *(uint32_t *)third + 6 + 8 + 12, out_hash, "third hash");
+	is_int(*(uint32_t *)first + *(uint32_t *)second + *(uint32_t *)third + bitmaps(6 + 8 + 12), out_hash, "third hash");
 	ok(0 == zis2_tree_check(t), "third tree ok");
 
 	uint8_t fourth[4] = { 1, 3, 0, 1 };
 	ok(0 == zis2_tree_add(t, fourth), "add fourth");
 	ok(0 == zis2_tree_hash(t, hash_uint32_add, NULL, oh), "rehash ok");
-	is_int(*(uint32_t *)first + *(uint32_t *)second + *(uint32_t *)third + *(uint32_t *)fourth + 6 + 8 + 12, out_hash, "fourth hash");
+	is_int(*(uint32_t *)first + *(uint32_t *)second + *(uint32_t *)third + *(uint32_t *)fourth + bitmaps(6 + 8 + 12), out_hash, "fourth hash");
 	ok(0 == zis2_tree_check(t), "fourth tree ok");
 
 	ok(0 == zis2_tree_add(t, first), "add existing first");
 	ok(0 == zis2_tree_hash(t, hash_uint32_add, NULL, oh), "rehash ok");
-	is_int(*(uint32_t *)first * 2 + *(uint32_t *)second + *(uint32_t *)third + *(uint32_t *)fourth + 6 + 8 + 12, out_hash, "refirst hash");
+	is_int(*(uint32_t *)first * 2 + *(uint32_t *)second + *(uint32_t *)third + *(uint32_t *)fourth + bitmaps(6 + 8 + 12), out_hash, "refirst hash");
 	ok(0 == zis2_tree_check(t), "refirst tree ok");
 
 	ok(0 == zis2_tree_rem(t, second), "remove second");
 	ok(0 == zis2_tree_hash(t, hash_uint32_add, NULL, oh), "rehash ok");
-	ok(*(uint32_t *)first * 2 + *(uint32_t *)third + *(uint32_t *)fourth + 6 + 12, "without second hash");
+	ok(*(uint32_t *)first * 2 + *(uint32_t *)third + *(uint32_t *)fourth + bitmaps(6 + 12), "without second hash");
 	ok(0 == zis2_tree_check(t), "without second tree ok");
 
 	ok(-ENOENT == zis2_tree_rem(t, second), "remove removed second");
