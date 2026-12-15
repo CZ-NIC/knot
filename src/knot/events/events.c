@@ -410,6 +410,10 @@ int zone_events_schedule_blocking(zone_t *zone, zone_event_type_t type, zone_evf
 	pthread_cond_init(&local_cond, NULL);
 
 	pthread_mutex_lock(&events->mx);
+	if (events->frozen) {
+		ret = KNOT_EBUSY;
+		goto done;
+	}
 	while (events->blocking[type] != NULL && !time_passed(CLOCK_REALTIME, timeout)) {
 		pthread_cond_timedwait(events->blocking[type], &events->mx, timeout);
 	}

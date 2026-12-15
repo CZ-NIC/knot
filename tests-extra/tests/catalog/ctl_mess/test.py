@@ -34,7 +34,7 @@ try:
 except:
     pass
 
-t.sleep(master.ctl_timeout)
+t.sleep(3)
 if CMD == "zone-reload":
     resp = master.dig("added.", "SOA")
     resp.check(rcode="SERVFAIL") # not REFUSED
