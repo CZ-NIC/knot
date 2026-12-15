@@ -5,6 +5,14 @@
 from dnstest.test import Test
 from dnstest.utils import *
 
+import threading
+
+def ctl_sock_one(server, sockname):
+    return ["-s", os.path.join(server.dir, sockname), "-t", "20"]
+
+def freeze_thaw_one(server, cmd, sockname):
+    server.ctl(cmd, wait=True, custom_parm=ctl_sock_one(server, sockname))
+
 t = Test()
 
 master = t.server("knot")
@@ -63,5 +71,19 @@ serial = resp.soa_serial()
 if serial <= serial_init:
     set_err("SOA serial mismatch 3")
     detail_log("SOA serial mismatch3 %d <= %d" % (serial, serial_init))
+
+freezer = threading.Thread(target=freeze_thaw_one, args=[master, "zone-xfr-freeze", "knot.sock"])
+thawer = threading.Thread(target=freeze_thaw_one, args=[master, "zone-xfr-thaw", "knot2.sock"])
+
+serial = master.zone_wait(zone)
+master.ctl("zone-sign")
+t.sleep(0.5)
+freezer.start()
+t.sleep(0.5)
+thawer.start()
+master.zone_wait(zone, serial)
+
+freezer.join()
+thawer.join()
 
 t.end()

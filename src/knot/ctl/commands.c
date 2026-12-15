@@ -909,41 +909,23 @@ static int zone_ksk_sbm_confirm(zone_t *zone, _unused_ ctl_args_t *args)
 
 static int zone_freeze(zone_t *zone, _unused_ ctl_args_t *args)
 {
-	return schedule_trigger(zone, args, ZONE_EVENT_UFREEZE, 0);
+	return schedule_trigger(zone, args, ZONE_EVENT_UFREEZE, ZONE_EVFLAG_UPD_FREEZE);
 }
 
 static int zone_thaw(zone_t *zone, _unused_ ctl_args_t *args)
 {
-	return schedule_trigger(zone, args, ZONE_EVENT_UTHAW, 0);
+	return schedule_trigger(zone, args, ZONE_EVENT_UTHAW, ZONE_EVFLAG_UPD_FREEZE);
 }
 
 static int zone_xfr_freeze(zone_t *zone, _unused_ ctl_args_t *args)
 {
-	zone->timers->flags |= LAST_XFROUT_FROZEN | TIMERS_MODIFIED;
-
-	while (!(zone->timers_static->flags & LAST_XFROUT_FROZEN) &&
-	       ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING)) {
-		usleep(100000);
-	}
-
-	log_zone_info(zone->name, "outgoing XFR frozen");
-
-	return KNOT_EOK;
+	return schedule_trigger(zone, args, ZONE_EVENT_UFREEZE, ZONE_EVFLAG_XFR_FREEZE);
 }
 
 static int zone_xfr_thaw(zone_t *zone, _unused_ ctl_args_t *args)
 {
-	zone->timers->flags &= ~LAST_XFROUT_FROZEN;
-	zone->timers->flags |= TIMERS_MODIFIED;
+	return schedule_trigger(zone, args, ZONE_EVENT_UTHAW, ZONE_EVFLAG_XFR_FREEZE);
 
-	while ((zone->timers_static->flags & LAST_XFROUT_FROZEN) &&
-	       ctl_has_flag(args->data[KNOT_CTL_IDX_FLAGS], CTL_FLAG_BLOCKING)) {
-		usleep(100000);
-	}
-
-	log_zone_info(zone->name, "outgoing XFR unfrozen");
-
-	return KNOT_EOK;
 }
 
 static int zone_txn_begin_l(zone_t *zone, _unused_ ctl_args_t *args)
