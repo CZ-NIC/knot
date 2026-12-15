@@ -35,10 +35,10 @@ typedef enum {
 /*! \brief Packet description with src & dst MAC & IP addrs + DNS payload. */
 typedef struct knot_xdp_msg {
 	struct sockaddr_in6 ip_from;
+	knot_xdp_msg_flag_t flags;
 	struct sockaddr_in6 ip_to;
 	uint8_t eth_from[ETH_ALEN];
 	uint8_t eth_to[ETH_ALEN];
-	knot_xdp_msg_flag_t flags;
 	struct iovec payload;
 	uint32_t seqno;
 	uint32_t ackno;
