@@ -247,7 +247,7 @@ static void node_free(zis2_tree_t *t, zis2_node_t *n)
 		return;
 	}
 	size_t prev_size = node_alloc_size(t, n->capacity, n->depth);
-	if (isbranch(t, n)) {
+	if (isbranch(t, n) && n->size > 0) {
 		node_foreach(t, n, child) {
 			node_free(t, child);
 		}
@@ -328,7 +328,7 @@ static int node_rem(zis2_tree_t *t, zis2_node_t **pn, const zis2_char_t *hash)
 		//node_leaf_fix(t, n);
 	}
 	if (isbranch(t, n) && t->has_bitmap) {
-		node_bitmap_set(t, n, at, false);
+		node_bitmap_set(t, n, hash[n->depth], false);
 	}
 	if (n->capacity >= n->size * 2 + 2 && n->capacity >= 2 * INITIAL_CAPACITY) {
 		ret = node_realloc(t, pn, n->capacity / 2);
@@ -343,6 +343,7 @@ static int node_rehash(zis2_tree_t *t, zis2_node_t *n, zis2_char_t *n_hash, zis2
 	}
 
 	if (isbranch(t, n)) {
+		assert(n->size > 0);
 		uint8_t *child_hash = node_hash_at(t, n, 0);
 		node_foreach(t, n, child) {
 			int ret = node_rehash(t, child, child_hash, hash_fun, hf_ctx);
@@ -463,7 +464,7 @@ int zis2_tree_rem(zis2_tree_t *tree, const zis2_char_t *hash)
 
 int zis2_tree_hash(zis2_tree_t *tree, zis2_hash_cb hash_fun, void *hf_ctx, zis2_char_t *out)
 {
-	if (tree == NULL || hash_fun == NULL || out == NULL) {
+	if (tree == NULL || hash_fun == NULL || out == NULL || tree->root->size == 0) {
 		return -EINVAL;
 	}
 
@@ -520,6 +521,11 @@ static void node_print(zis2_tree_t *t, zis2_node_t *n, zis2_char_t *n_hash, bool
 	}
 
 	if (isbranch(t, n)) {
+		if (n->size == 0) {
+			printf("!!EMPTY\n");
+			return;
+		}
+
 		uint8_t *child_hash = node_hash_at(t, n, 0);
 		zis2_node_t *last = node_child(t, n, n->size - 1);
 		node_foreach(t, n, child) {

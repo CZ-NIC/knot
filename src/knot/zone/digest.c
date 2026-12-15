@@ -203,9 +203,8 @@ int zone_contents_digest(zone_contents_t *contents,
 		if (scheme == ZONEMD_SCHEME_SIMPLE) {
 			dnssec_digest_clear(dctx->ctx);
 		} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
-			zis2_tree_free(dctx->ctx);
+			zone_contents_digest_clear(dctx);
 		}
-		zone_contents_digest_clear(dctx);
 		free(ctx.buf);
 		return ret;
 	}
