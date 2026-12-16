@@ -582,7 +582,9 @@ static int next_pos(zone_tree_sorted2rr_it_t *it, bool cur)
 	it->pos[cur]++;
 
 	if (it->pos[cur] >= it->n[cur]->rrset_count) {
-		zone_tree_it_next(&it->it[cur]);
+		do {
+			zone_tree_it_next(&it->it[cur]);
+		} while (!zone_tree_it_finished(&it->it[cur]) && zone_tree_it_val(&it->it[cur])->rrset_count == 0);
 		it->pos[cur] = 0;
 		return 1;
 	}
