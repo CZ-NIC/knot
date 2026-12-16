@@ -20,11 +20,12 @@ t = Test()
 master = t.server("knot")
 slave = t.server("knot")
 
-zone = t.zone_rnd(1, records=32, dnssec=False)
+zone = t.zone_rnd(1, records=320, dnssec=False)
 t.link(zone, master, slave)
 
 master.conf_zone(zone).zonemd_generate = "zonemd-sha384"
 master.conf_zone(zone).zonemd_scheme = "merkle3"
+master.conf_zone(zone).zonefile_sync = 2
 slave.conf_zone(zone).zonemd_verify = True
 slave.conf_zone(zone).zonefile_sync = -1
 

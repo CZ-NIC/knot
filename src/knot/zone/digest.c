@@ -172,7 +172,8 @@ int zone_contents_digest(zone_contents_t *contents,
 
 	if (incremental) {
 		zone_update_it_t it = { 0 };
-		ret = zone_update_it_begin(&it, update, UPDATE_IT_BOTH);
+		assert(update->flags & UPDATE_NO_CHSET);
+		ret = zone_update_it_begin(&it, update, UPDATE_IT_BOTH | UPDATE_IT_FULL_RRS);
 		while (ret == KNOT_EOK && !zone_update_it_finished(&it)) {
 			knot_rrset_t *rr = zone_update_it_val(&it);
 			ret = digest_rrset(rr, zone_update_it_apex(&it), !zone_update_it_addition(&it), dctx, &ctx);
