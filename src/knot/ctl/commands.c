@@ -2594,7 +2594,7 @@ static void ctl_blk_cnt_dec(server_t *server)
 	pthread_mutex_lock(&server->ctl_blk_lock);
 	assert(server->ctl_blk_cnt > 0);
 	(server->ctl_blk_cnt)--;
-	pthread_cond_signal(&server->ctl_blk_cond);
+	pthread_cond_broadcast(&server->ctl_blk_cond);
 	pthread_mutex_unlock(&server->ctl_blk_lock);
 }
 
