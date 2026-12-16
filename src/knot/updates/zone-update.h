@@ -54,6 +54,8 @@ typedef enum {
 	UPDATE_IT_REMOVALS  = 0,
 	UPDATE_IT_ADDITIONS = 1,
 	UPDATE_IT_BOTH      = 2,
+
+	UPDATE_IT_FULL_RRS  = 0x10,
 } zone_update_what_t;
 
 typedef struct {
@@ -62,6 +64,7 @@ typedef struct {
 	zone_update_what_t what;        /*!< What part is being iterated. */
 	bool have_soa_first;            /*!< Iteration just started with introducing SOA as first.*/
 	bool subtract_counterpart;      /*!< Subtract counterpart RRsets upon iteration. */
+	bool full_rrs;                  /*!< If a RRset is partially changed, return its full removal and full addition instead of diff. */
 	int ret;                        /*!< Error code from internal operations. */
 	int node_pos;                   /*!< Index of current RRset in current node. */
 	knot_rrset_t cur_rr;            /*!< Current RRset. */

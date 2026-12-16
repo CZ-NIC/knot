@@ -1318,7 +1318,7 @@ bool zone_update_no_change(zone_update_t *update)
 	}
 }
 
-static int rrset_foreach(zone_node_t *n, bool subtract_counterpart,
+static int rrset_foreach(zone_node_t *n, bool subtract_counterpart, bool full_rrs,
                          int idx, uint16_t rrtype, // two exclusive possibilities how to define which rrset in the node
                          knot_rdataset_t *toclear_buf,
                          knot_rrset_t *out)
@@ -1331,6 +1331,11 @@ static int rrset_foreach(zone_node_t *n, bool subtract_counterpart,
 		return KNOT_EOK; // ignore SOA if rrset specified by idx
 	} else if (knot_rrset_empty(&rrc) || rr.ttl != rrc.ttl) {
 		*out = rr;
+		return KNOT_EOK;
+	} else if (full_rrs) {
+		if (!knot_rdataset_eq(&rr.rrs, &rrc.rrs)) {
+			*out = rr;
+		}
 		return KNOT_EOK;
 	} else if (knot_rdataset_subset(&rr.rrs, &rrc.rrs)) {
 		return KNOT_EOK;
@@ -1347,7 +1352,8 @@ static int rrset_foreach(zone_node_t *n, bool subtract_counterpart,
 	}
 }
 
-static int trees_foreach(zone_tree_t *nodes, zone_tree_t *nsec3_nodes, bool subtract_counterparts,
+static int trees_foreach(zone_tree_t *nodes, zone_tree_t *nsec3_nodes,
+                         bool subtract_counterparts, bool full_rrs,
                          rrset_cb_t cb, void *ctx)
 {
 	knot_rrset_t rr;
@@ -1357,7 +1363,7 @@ static int trees_foreach(zone_tree_t *nodes, zone_tree_t *nsec3_nodes, bool subt
 	while (!zone_tree_it_finished(&it) && ret == KNOT_EOK) {
 		zone_node_t *n = zone_tree_it_val(&it);
 		for (int i = 0; i < n->rrset_count && ret == KNOT_EOK; i++) {
-			ret = rrset_foreach(n, subtract_counterparts, i, KNOT_RRTYPE_ANY, &tmp, &rr);
+			ret = rrset_foreach(n, subtract_counterparts, full_rrs, i, KNOT_RRTYPE_ANY, &tmp, &rr);
 			if (ret == KNOT_EOK && !knot_rrset_empty(&rr)) {
 				ret = cb(&rr, ctx);
 			}
@@ -1375,6 +1381,8 @@ int zone_update_foreach(zone_update_t *update, bool additions, rrset_cb_t cb, vo
 		return KNOT_EINVAL;
 	}
 
+	bool full_rrs = false;
+
 	if (update->flags & UPDATE_NO_CHSET) {
 		zone_diff_t diff;
 		get_zone_diff(&diff, update);
@@ -1384,13 +1392,13 @@ int zone_update_foreach(zone_update_t *update, bool additions, rrset_cb_t cb, vo
 
 		knot_rrset_t soa;
 		knot_rdataset_t tmp;
-		int ret = rrset_foreach(diff.apex, true, 0, KNOT_RRTYPE_SOA, &tmp, &soa);
+		int ret = rrset_foreach(diff.apex, true, false, 0, KNOT_RRTYPE_SOA, &tmp, &soa);
 		if (!knot_rrset_empty(&soa) && ret == KNOT_EOK) {
 			ret = cb(&soa, ctx);
 		}
 		knot_rdataset_clear(&tmp, NULL);
 		if (ret == KNOT_EOK) {
-			ret = trees_foreach(&diff.nodes, &diff.nsec3s, true, cb, ctx);
+			ret = trees_foreach(&diff.nodes, &diff.nsec3s, true, full_rrs, cb, ctx);
 		}
 		return ret;
 	} else if (update->flags & (UPDATE_INCREMENTAL | UPDATE_HYBRID)) {
@@ -1398,14 +1406,14 @@ int zone_update_foreach(zone_update_t *update, bool additions, rrset_cb_t cb, vo
 		zone_contents_t *c = additions ? update->change.add : update->change.remove;
 		int ret = (soa == NULL || update->change.soa_to == NULL) ? KNOT_EOK : cb(soa, ctx);
 		if (ret == KNOT_EOK) {
-			ret = trees_foreach(c->nodes, c->nsec3_nodes, false, cb, ctx);
+			ret = trees_foreach(c->nodes, c->nsec3_nodes, false, full_rrs, cb, ctx);
 		}
 		return ret;
 	} else if (additions) {
 		knot_rrset_t soa = node_rrset(update->new_cont->apex, KNOT_RRTYPE_SOA);
 		int ret = knot_rrset_empty(&soa) ? KNOT_EOK : cb(&soa, ctx);
 		if (ret == KNOT_EOK) {
-			ret = trees_foreach(update->new_cont->nodes, update->new_cont->nsec3_nodes, false, cb, ctx);
+			ret = trees_foreach(update->new_cont->nodes, update->new_cont->nsec3_nodes, false, full_rrs, cb, ctx);
 		}
 		return ret;
 	} else {
@@ -1427,7 +1435,7 @@ static bool zone_update_it_find_rrset(zone_update_it_t *it)
 			if (it->what == UPDATE_IT_BOTH) {
 				it->ret = zone_update_it_free(it, KNOT_EOK);
 				if (it->ret == KNOT_EOK) {
-					it->ret = zone_update_it_begin(it, it->update, UPDATE_IT_ADDITIONS);
+					it->ret = zone_update_it_begin(it, it->update, UPDATE_IT_ADDITIONS | (it->full_rrs ? UPDATE_IT_FULL_RRS : 0));
 				}
 				return it->ret == KNOT_EOK && !zone_update_it_finished(it);
 			} else {
@@ -1447,7 +1455,7 @@ static void zone_update_it_find_nonempty(zone_update_it_t *it)
 	while (!zone_update_it_finished(it) && zone_update_it_find_rrset(it) && !it->have_soa_first) {
 		knot_rdataset_clear(&it->buf, NULL);
 		zone_node_t *n = zone_tree_it_val(&it->tree_it);
-		it->ret = rrset_foreach(n, it->subtract_counterpart, it->node_pos, KNOT_RRTYPE_ANY, &it->buf, &it->cur_rr);
+		it->ret = rrset_foreach(n, it->subtract_counterpart, it->full_rrs, it->node_pos, KNOT_RRTYPE_ANY, &it->buf, &it->cur_rr);
 		if (knot_rrset_empty(&it->cur_rr)) {
 			it->node_pos++;
 		} else {
@@ -1464,20 +1472,21 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 
 	it->have_soa_first = false;
 	it->subtract_counterpart = false;
+	it->full_rrs = (what & UPDATE_IT_FULL_RRS);
 	it->node_pos = 0;
-	it->what = what;
+	it->what = (what & 0xf);
 	it->update = update;
 
 	if (update->flags & UPDATE_NO_CHSET) {
 		get_zone_diff(&it->diff, update);
-		if (what != UPDATE_IT_ADDITIONS) {
+		if (it->what != UPDATE_IT_ADDITIONS) {
 			zone_diff_reverse(&it->diff);
 		}
 		it->subtract_counterpart = true;
 
 		it->ret = zone_tree_it_double_begin(&it->diff.nodes, &it->diff.nsec3s, &it->tree_it);
 		if (it->ret == KNOT_EOK) {
-			it->ret = rrset_foreach(it->diff.apex, true, 0, KNOT_RRTYPE_SOA, &it->buf, &it->cur_rr);
+			it->ret = rrset_foreach(it->diff.apex, true, it->full_rrs, 0, KNOT_RRTYPE_SOA, &it->buf, &it->cur_rr);
 		}
 		if (it->ret == KNOT_EOK && knot_rrset_empty(&it->cur_rr)) {
 			zone_update_it_find_nonempty(it);
@@ -1485,8 +1494,8 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 			it->have_soa_first = true;
 		}
 	} else if (update->flags & (UPDATE_INCREMENTAL | UPDATE_HYBRID)) {
-		knot_rrset_t *soa = (what == UPDATE_IT_ADDITIONS) ? update->change.soa_to : update->change.soa_from;
-		zone_contents_t *c = (what == UPDATE_IT_ADDITIONS) ? update->change.add : update->change.remove;
+		knot_rrset_t *soa = (it->what == UPDATE_IT_ADDITIONS) ? update->change.soa_to : update->change.soa_from;
+		zone_contents_t *c = (it->what == UPDATE_IT_ADDITIONS) ? update->change.add : update->change.remove;
 		it->ret = zone_tree_it_double_begin(c->nodes, c->nsec3_nodes, &it->tree_it);
 		if (soa == NULL || update->change.soa_to == NULL) {
 			zone_update_it_find_nonempty(it);
@@ -1495,7 +1504,7 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 			it->have_soa_first = true;
 		}
 		it->diff.apex = c->apex;
-	} else if (what != UPDATE_IT_REMOVALS) {
+	} else if (it->what != UPDATE_IT_REMOVALS) {
 		it->what = UPDATE_IT_ADDITIONS;
 		knot_rrset_t soa = node_rrset(update->new_cont->apex, KNOT_RRTYPE_SOA);
 		it->ret = zone_tree_it_double_begin(update->new_cont->nodes, update->new_cont->nsec3_nodes, &it->tree_it);
