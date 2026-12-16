@@ -2585,6 +2585,9 @@ ctl_cmd_t ctl_str_to_cmd(const char *cmd_str)
 static void ctl_blk_cnt_inc(server_t *server)
 {
 	pthread_mutex_lock(&server->ctl_blk_lock);
+	while (server->ctl_blk_main) {
+		pthread_cond_wait(&server->ctl_blk_cond, &server->ctl_blk_lock);
+	}
 	(server->ctl_blk_cnt)++;
 	pthread_mutex_unlock(&server->ctl_blk_lock);
 }

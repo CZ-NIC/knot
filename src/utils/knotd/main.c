@@ -357,6 +357,7 @@ static int event_loop(server_t *server, const char *socket, bool daemonize,
 			ATOMIC_SET(server->catalog_upd_signal, false);
 
 			pthread_mutex_lock(&server->ctl_blk_lock);
+			server->ctl_blk_main = true;
 			while (server->ctl_blk_cnt > 0) {
 				pthread_cond_wait(&server->ctl_blk_cond, &server->ctl_blk_lock);
 			}
@@ -365,6 +366,8 @@ static int event_loop(server_t *server, const char *socket, bool daemonize,
 			server_update_zones(server, mode, true);
 			pthread_mutex_unlock(&server->ctl_lock_ex);
 
+			server->ctl_blk_main = false;
+			pthread_cond_broadcast(&server->ctl_blk_cond);
 			pthread_mutex_unlock(&server->ctl_blk_lock);
 		}
 		if (signals_req_stop) {
