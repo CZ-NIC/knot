@@ -135,8 +135,8 @@ typedef struct server {
 
 	/*! \brief A mutex protected counter of active blocking-mode CTL commands. */
 	int ctl_blk_cnt;              // count of blocking-mode CTL commands in progress
-	bool ctl_blk_main;            // signal that it's the main thread's turn
-	pthread_mutex_t ctl_blk_lock; // the lock protecting ctl_blk_cnt
+	bool ctl_blk_main;            // flag that it's the main thread's turn
+	pthread_mutex_t ctl_blk_lock; // the lock protecting ctl_blk_cnt and ctl_blk_main
 	pthread_cond_t ctl_blk_cond;
 
 	/*! \brief Pending changes to catalog member zones, update indication. */
