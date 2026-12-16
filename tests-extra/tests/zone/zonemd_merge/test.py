@@ -8,20 +8,19 @@ from dnstest.test import Test
 from dnstest.utils import *
 
 def some_ddns(server, z, i):
-    #server.random_ddns(z, allow_empty=False)
-    up = server.update(z)
-    up.add("xxx%d" % i, 3600, "AAAA", "1::56")
-    if i > 1:
-        up.delete("xxx%d" % (i - 2), "AAAA")
-    up.send("NOERROR")
+    server.random_ddns(z, allow_empty=False)
+    #up = server.update(z)
+    #up.add("xxx%d" % i, 3600, "AAAA", "1::56")
+    #if i > 1:
+    #    up.delete("xxx%d" % (i - 2), "AAAA")
+    #up.send("NOERROR")
 
 t = Test()
 
 master = t.server("knot")
 slave = t.server("knot")
 
-#zone = t.zone_rnd(1, records=3200, dnssec=False)
-zone = t.zone("example.com.")
+zone = t.zone_rnd(1, records=32, dnssec=False)
 t.link(zone, master, slave)
 
 master.conf_zone(zone).zonemd_generate = "zonemd-sha384"

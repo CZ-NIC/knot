@@ -113,7 +113,7 @@ static size_t node_hashable_length(const zis2_tree_t *t, const zis2_node_t *n)
 	                 **__node_foreach_cur   = __node_foreach_start, \
 	                 *iter_name             = *__node_foreach_cur; \
 	     __node_foreach_cur != __node_foreach_end; \
-	     iter_name = *++__node_foreach_cur)
+	     iter_name = (++__node_foreach_cur == __node_foreach_end ? NULL : *__node_foreach_cur))
 
 static zis2_char_t *node_leaf_at(const zis2_tree_t *t, const zis2_node_t *n, zis2_size_t idx)
 {
@@ -205,24 +205,29 @@ static void node_shrink(const zis2_tree_t *t, zis2_node_t *n, zis2_size_t at)
 	n->size--;
 }
 
-static int node_realloc(zis2_tree_t *t, zis2_node_t **pn, zis2_size_t new_capacity)
+static void node_adjust_capacity(zis2_tree_t *t, zis2_node_t *n, zis2_size_t new_capacity)
+{
+	assert(n->size <= n->capacity && n->size <= new_capacity);
+	if (isbranch(t, n)) {
+		zis2_node_t **node0before = node_pchild(t, n, 0);
+		n->capacity = new_capacity;
+		zis2_node_t **node0after = node_pchild(t, n, 0);
+		memmove(node0after, node0before, n->size * sizeof(*node0before));
+	} else {
+		n->capacity = new_capacity;
+	}
+}
+
+static int node_realloc(zis2_tree_t *t, zis2_node_t **pn, zis2_size_t old_capacity, zis2_size_t new_capacity)
 {
 	zis2_node_t *n = *pn;
-	size_t prev_size = node_alloc_size(t, n->capacity, n->depth);
+	size_t prev_size = node_alloc_size(t, old_capacity, n->depth);
 	size_t asize = node_alloc_size(t, new_capacity, n->depth);
 	zis2_node_t *nnew = mm_realloc(t->mm, n, asize, prev_size);
 	if (nnew == NULL) {
 		return -ENOMEM;
 	}
 	*pn = nnew;
-	if (isbranch(t, nnew)) {
-		zis2_node_t **node0before = node_pchild(t, nnew, 0);
-		nnew->capacity = new_capacity;
-		zis2_node_t **node0after = node_pchild(t, nnew, 0);
-		memmove(node0after, node0before, nnew->size * sizeof(*node0before));
-	} else {
-		nnew->capacity = new_capacity;
-	}
 	t->alloc_size += (asize - prev_size);
 	return 0;
 }
@@ -277,12 +282,13 @@ static int node_add(zis2_tree_t *t, zis2_node_t **pn, const zis2_char_t *hash)
 		}
 	}
 	if (n->size == n->capacity) {
-		ret = node_realloc(t, pn, n->capacity * 2);
+		ret = node_realloc(t, pn, n->capacity, n->capacity * 2);
 		if (ret != 0) {
 			node_free(t, add);
 			return ret;
 		}
 		n = *pn;
+		node_adjust_capacity(t, n, n->capacity * 2);
 	}
 	node_grow(t, n, at);
 	invalidate_hash_at(t, n, at);
@@ -329,7 +335,9 @@ static int node_rem(zis2_tree_t *t, zis2_node_t **pn, const zis2_char_t *hash)
 		node_bitmap_set(t, n, hash[n->depth], false);
 	}
 	if (n->capacity >= n->size * 2 + 2 && n->capacity >= 2 * INITIAL_CAPACITY) {
-		ret = node_realloc(t, pn, n->capacity / 2);
+		zis2_size_t old_capacity = n->capacity;
+		node_adjust_capacity(t, n, old_capacity / 2);
+		ret = node_realloc(t, pn, old_capacity, n->capacity);
 	}
 	return ret;
 }
@@ -355,13 +363,18 @@ static int node_rehash(zis2_tree_t *t, zis2_node_t *n, zis2_char_t *n_hash, zis2
 	return hash_fun(n_hash, node_hashable_start(t, n), node_hashable_length(t, n), hf_ctx, t->algorithm);
 }
 
-static int node_check(zis2_tree_t *t, zis2_node_t *n)
+static int node_check(zis2_tree_t *t, zis2_node_t *n, bool hash_may_invalid)
 {
 	const zis2_char_t *prev = node_leaf_at(t, n, 0);
 	if (n->depth > 0 && prev[n->depth - 1] != n->order) {
 		return -ESPIPE;
 	}
 	for (zis2_size_t i = 1; i < n->size; i++) {
+		const zis2_char_t *hash_i = node_hash_at(t, n, i);
+		if (hash_invalid(hash_i) && (!hash_may_invalid || !isbranch(t, n))) {
+			return -EBADMSG;
+		}
+
 		const zis2_char_t *cur = node_leaf_at(t, n, i);
 		if (n->depth > 0 && cur[n->depth - 1] != n->order) {
 			return -ESPIPE;
@@ -406,11 +419,13 @@ static int node_check(zis2_tree_t *t, zis2_node_t *n)
 			return -EDQUOT;
 		}
 
+		zis2_size_t i = 0;
 		node_foreach(t, n, child) {
-			int ret = node_check(t, child);
+			int ret = node_check(t, child, hash_invalid(node_hash_at(t, n, i)));
 			if (ret != 0) {
 				return ret;
 			}
+			i++;
 		}
 	}
 	return 0;
@@ -475,7 +490,7 @@ int zis2_tree_check(zis2_tree_t *tree)
 	if (tree == NULL || tree->root == NULL) {
 		return -EINVAL;
 	}
-	return node_check(tree, tree->root);
+	return node_check(tree, tree->root, true);
 }
 
 #include <stdio.h>

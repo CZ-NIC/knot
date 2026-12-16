@@ -211,6 +211,9 @@ int zone_contents_digest(zone_contents_t *contents,
 		dctx->ctx = NULL;
 	} else if (scheme == ZONEMD_SCHEME_MERKLE3) {
 		ret = zis2_tree_hash(dctx->ctx, hash_cb, NULL, out);
+		int chret = zis2_tree_check(dctx->ctx);
+		printf("CHECK %d (%s)\n", chret, knot_strerror(chret));
+		zis2_tree_print(dctx->ctx);
 	} else {
 		assert(0);
 		ret = KNOT_EINVAL;
