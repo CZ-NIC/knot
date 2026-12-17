@@ -222,9 +222,13 @@ static void event_wrap(worker_task_t *task)
 
 	pthread_mutex_lock(&events->mx);
 	zone_event_type_t type = get_next_event(events);
-	if (!valid_event(type)) {
+	/* The scheduler may rarely fire prematurely (e.g. a race of two reschedules,
+	 * clock step back, long timer clamping). Don't run the event early,
+	 * just plan it again. */
+	if (!valid_event(type) || event_get_time(events, type) > time(NULL)) {
 		events->running = 0;
 		pthread_mutex_unlock(&events->mx);
+		reschedule(events, false); // no-op if no valid event
 		return;
 	}
 	pthread_cond_t *blocking = events->blocking[type];
