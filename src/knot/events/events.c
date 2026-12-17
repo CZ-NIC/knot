@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <urcu.h>
 
+#include "contrib/macros.h"
 #include "libknot/libknot.h"
 #include "knot/common/log.h"
 #include "knot/events/events.h"
@@ -189,7 +190,8 @@ static void reschedule(zone_events_t *events, bool mx_handover)
 
 	pthread_mutex_unlock(&events->mx);
 
-	int ret = evsched_schedule(events->event, diff * 1000);
+	/* Avoid uint32 overflow of milliseconds, event_wrap() re-checks and reschedules. */
+	int ret = evsched_schedule(events->event, MIN(diff, UINT32_MAX / 1000) * 1000);
 
 	pthread_mutex_unlock(&events->reschedule_lock);
 
