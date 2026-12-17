@@ -63,6 +63,11 @@ static bool valid_event(zone_event_type_t type)
 	return (type > ZONE_EVENT_INVALID && type < ZONE_EVENT_COUNT);
 }
 
+static bool user_event(zone_event_type_t type, const zone_events_t *events)
+{
+	return valid_event(type) && (events->flags[type] & ZONE_EVFLAG_USER);
+}
+
 bool ufreeze_applies(zone_event_type_t type)
 {
 	switch (type) {
@@ -145,10 +150,10 @@ static zone_event_type_t get_next_event(zone_events_t *events)
 /*!
  * \brief Fined time of next scheduled event.
  */
-static time_t get_next_time(zone_events_t *events)
+static time_t get_next_time(zone_events_t *events, zone_event_type_t *next_type)
 {
-	zone_event_type_t type = get_next_event(events);
-	return valid_event(type) ? event_get_time(events, type) : 0;
+	*next_type = get_next_event(events);
+	return valid_event(*next_type) ? event_get_time(events, *next_type) : 0;
 }
 
 /*!
@@ -353,7 +358,8 @@ void _zone_events_schedule_at(zone_t *zone, ...)
 	pthread_mutex_lock(&events->reschedule_lock);
 	pthread_mutex_lock(&events->mx);
 
-	time_t old_next = get_next_time(events);
+	zone_event_type_t next_type;
+	time_t old_next = get_next_time(events, &next_type);
 
 	// update timers
 	for (int type = va_arg(args, int); valid_event(type); type = va_arg(args, int)) {
@@ -370,8 +376,8 @@ void _zone_events_schedule_at(zone_t *zone, ...)
 	}
 
 	// reschedule if changed
-	time_t next = get_next_time(events);
-	if (old_next != next) {
+	time_t next = get_next_time(events, &next_type);
+	if (old_next != next || user_event(next_type, events)) { // user flag is set before zone_events_schedule_at, so old_next already reflects the pending non-frozen event, therefore is necessary to reschedule even if next equals the (changed) old_next
 		reschedule(events, true); // unlocks events->mx
 	} else {
 		pthread_mutex_unlock(&events->mx);
@@ -393,9 +399,6 @@ void zone_events_schedule_flags(zone_t *zone, zone_event_type_t type, time_t at,
 	pthread_mutex_unlock(&events->mx);
 
 	zone_events_schedule_at(zone, type, at);
-
-	// reschedule because get_next_event result changed outside of _zone_events_schedule_at
-	reschedule(events, false);
 }
 
 int zone_events_schedule_blocking(zone_t *zone, zone_event_type_t type, zone_evflag_t flags, struct timespec *timeout)
