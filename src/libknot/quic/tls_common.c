@@ -23,6 +23,7 @@
 #include "contrib/openbsd/siphash.h"
 #include "contrib/sockaddr.h"
 #include "contrib/string.h"
+#include "contrib/ucw/lists.h"
 #include "libknot/attribute.h"
 #include "libknot/error.h"
 #include "libknot/quic/tls.h"
@@ -32,7 +33,7 @@
 typedef struct knot_creds {
 	knot_atomic_ptr_t cert_creds; // Current credentials.
 	uint64_t creds_hash; // Hashed creds sources to detect changes.
-	gnutls_certificate_credentials_t cert_creds_prev; // Previous credentials (for pending connections).
+	list_t cert_creds_prevs; // Previous credentials (for pending connections).
 	gnutls_anti_replay_t tls_anti_replay;
 	gnutls_datum_t tls_ticket_key;
 	bool peer;
@@ -223,6 +224,7 @@ int knot_creds_init(struct knot_creds **out,
 	if (creds == NULL) {
 		return KNOT_ENOMEM;
 	}
+	init_list(&creds->cert_creds_prevs);
 
 	int ret = knot_creds_update(creds, key_file, cert_file, ca_files, system_ca, uid, gid);
 	if (ret != KNOT_EOK) {
@@ -257,6 +259,7 @@ struct knot_creds *knot_creds_init_peer(const struct knot_creds *local_creds,
 	if (creds == NULL) {
 		return NULL;
 	}
+	init_list(&creds->cert_creds_prevs);
 
 	if (local_creds != NULL) {
 		creds->peer = true;
@@ -402,10 +405,15 @@ int knot_creds_update(struct knot_creds *creds,
 		}
 	}
 
-	if (creds->cert_creds_prev != NULL) {
-		gnutls_certificate_free_credentials(creds->cert_creds_prev);
+	// Keep all previous credentials as they can still be referenced by
+	// pending sessions. They are released when the creds are freed.
+	gnutls_certificate_credentials_t old_creds = ATOMIC_GET(creds->cert_creds);
+	if (old_creds != NULL &&
+	    ptrlist_add(&creds->cert_creds_prevs, old_creds, NULL) == NULL) {
+		gnutls_certificate_free_credentials(new_creds);
+		return KNOT_ENOMEM;
 	}
-	creds->cert_creds_prev = ATOMIC_XCHG(creds->cert_creds, new_creds);
+	(void)ATOMIC_XCHG(creds->cert_creds, new_creds);
 	creds->creds_hash = new_hash;
 
 	return KNOT_EOK;
@@ -421,6 +429,11 @@ int knot_creds_cert(struct knot_creds *creds, struct gnutls_x509_crt_int **cert)
 	return creds_cert(ATOMIC_GET(creds->cert_creds), cert);
 }
 
+static void free_cert_creds(void *cert_creds)
+{
+	gnutls_certificate_free_credentials(cert_creds);
+}
+
 _public_
 void knot_creds_free(struct knot_creds *creds)
 {
@@ -431,9 +444,7 @@ void knot_creds_free(struct knot_creds *creds)
 	if (!creds->peer && ATOMIC_GET(creds->cert_creds) != NULL) {
 		gnutls_certificate_free_credentials(ATOMIC_GET(creds->cert_creds));
 		ATOMIC_DEINIT(creds->cert_creds);
-		if (creds->cert_creds_prev != NULL) {
-			gnutls_certificate_free_credentials(creds->cert_creds_prev);
-		}
+		ptrlist_free_custom(&creds->cert_creds_prevs, NULL, free_cert_creds);
 	}
 	gnutls_anti_replay_deinit(creds->tls_anti_replay);
 	if (creds->tls_ticket_key.data != NULL) {
