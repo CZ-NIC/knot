@@ -1465,10 +1465,10 @@ If needed, the *"trash bin"* can be emptied at will with ``keymgr trash-discard`
    Contents of the *"trash bin*" is not part of :ref:`online backup<Online backup>`
    and restore.
 
-.. _Cleanup of removed legacy DNSSEC keys:
+.. _DNSSEC legacy key cleanup:
 
-Cleanup of removed legacy DNSSEC keys
-=====================================
+DNSSEC legacy key cleanup
+=========================
 
 In Knot DNS releases prior to 3.6.0, removed DNSSEC keys weren't moved to the "trash
 bin", and with the exception of automatic rollover, they weren't deleted from the
@@ -1506,6 +1506,232 @@ Example for a PKCS #11 keystore (using the ``p11tool`` utility from
               xargs -n 1 p11tool --login --set-pin $MYPIN --batch --delete | \
               grep -v -e '^$' -e '^[0-9]* objects deleted$'
    $ knotc -b zone-thaw
+
+.. _DNSSEC recovery after private key loss:
+
+DNSSEC recovery after private key loss
+======================================
+
+This chapter covers scenarios in which one or more private keys in the keystore
+are accidentally deleted while their metadata remain present in the KASP database.
+In such cases, any signing attempt will fail with a ``DNSSEC, key XYZ, failed to load private key``
+message in the log.
+
+Note that this is a very different scenario than a private key compromise/theft.
+
+Although new keys can be easily generated, the rollover must be performed manually
+and in carefully planned steps to ensure that the zone does not become BOGUS at
+any point. The procedure depends heavily on the specific situation and on which
+keys were lost.
+
+However, BOGUS can't be completely avoided for RRSIGs that are close to their
+expiration, so that they expire before the relevant rescue procedure is finished.
+
+KSK operable, ZSK missing
+-------------------------
+
+The existing KSK is promoted to a CSK (Combined Signing Key), now signing both the
+DNSKEY RRset and the rest of the zone. The missing ZSK has to be flagged as "public-only"
+so that Knot doesn't attempt to load the missing private key.
+
+In the following example, ``example.com.`` stands for the affected zone, while ``KSK_id``
+and ``ZSK_id`` are the keyIDs of the existing KSK and missing ZSK, respectively, as read
+out from the output of ``keymgr example.com. list`` command::
+
+    $ keymgr example.com. list
+    $ keymgr example.com. set KSK_id zsk=true
+    $ keymgr example.com. set ZSK_id pub-only=true
+    $ keymgr example.com. list
+
+After following ``knotc zone-sign example.com.``, the DNSSEC operation is immediately
+restored. Note that with :ref:`automatic key management<dnssec-automatic-zsk-management>`,
+Knot might immediately start a signing-scheme roll-over (by generating a new KSK+ZSK pair)
+in order to reach back the configured setup. This can be avoided by prior setting of
+:ref:`policy_single-type-signing` (to keep operating with CSK) or
+:ref:`manual policy<policy_manual>` (to stop automatic key roll-overs).
+
+After the zone maximal TTL has passed, delete the public-only remainder of the lost ZSK::
+
+    $ keymgr example.com. delete ZSK_id
+
+KSK operable, ZSK missing, Offline KSK
+--------------------------------------
+
+Within :ref:`DNSSEC Offline KSK` setup, it is infeasible to operate a CSK. In this case, the
+ZSK roll-over needs to be performed quickly and the zone has to be frozen during the period.
+
+With the setting of :ref:`policy_unsafe-operation`: ``privkey-missing``, set the lost ZSK
+to retired and generate a new one which is published::
+
+    $ keymgr example.com. list
+    $ keymgr example.com. set old_ZSK_id retire=+0
+    $ keymgr example.com. generate ksk=false zsk=true publish=+0 active=0
+    $ keymgr example.com. list
+
+Then pre-plan the eventual future ZSK timers (which is usually done with
+``keymgr pregenerate``) and perform the signing ceremony as usual (including the final
+``knotc zone-keys-load`` which overrides the freeze). After the zone maximal TTL passes,
+thaw the zone, undo the policy unsafe setting and check that the old ZSK disappeared
+from the zone.
+
+KSK missing, ZSK operable
+-------------------------
+
+With operable ZSK, it is not necessary to freeze the zone. With :ref:`policy_unsafe-operation`
+set to ``privkey-missing``, ordinary zone updates continue to function,
+it is just impossible to re-sign the DNSKEY RRset.
+It is thus recommended to configure :ref:`manual policy<policy_manual>` temporarily so
+that Knot doesn't attempt to initiate a ZSK roll-over before the KSK is restored.
+The rescue is achieved by manually
+performing a double-DS KSK roll-over. First, we generate the new KSK which is neither
+published nor active yet::
+
+    $ keymgr example.com. generate ksk=true zsk=false publish=0 ready=0 active=0
+    new_KSK_id
+    $ keymgr example.com. ds new_KSK_id
+
+The resulting DS record needs to be manually submitted to the parent zone, so that both old
+and this added DSs appear there concurrently. After waiting for the period of the parent DS
+TTL, we can set the new KSK as active and remove the old one::
+
+    $ keymgr example.com. list
+    $ keymgr example.com. set new_KSK_id publish=+0 active=+0
+    $ keymgr example.com. delete old_KSK_id
+    $ keymgr example.com. list
+    $ knotc zone-keys-load example.com.
+
+Finally, we just revert the temporary setting of manual+unsafe policy and after the DNSKEY
+TTL passes, remove the old DS from the parent zone.
+
+Both KSK+ZSK missing or CSK missing
+-----------------------------------
+
+The core idea is to first resurrect the KSK like in previous scenario, and then promote it
+to a CSK as in the first one. Before starting with the process, it is wise to switch to
+:ref:`manual policy<policy_manual>` and freeze the zone updates with
+``knotc zone-freeze example.com.``
+in order to avoid any interference from automatic key management or incremental zone updates.
+
+The first step is identical to the "KSK missing" scenario::
+
+    $ keymgr example.com. generate ksk=true zsk=false publish=0 ready=0 active=0
+    new_KSK_id
+    $ keymgr example.com. ds new_KSK_id
+
+After the new DS was added to the parent zone and its TTL period has passed, the new KSK
+can be activated, but it can't be used as a ZSK yet, as it hasn't been published before.
+Therefore, there is a special step that needs to be done so that the new KSK is added to
+the DNSKEY RRset and also used to sign the DNSKEY with its RRSIG, but any attempt to sign
+the rest of the zone is not made yet as it would fail. The
+``knotc zone-keys-load +keepsoa`` command is intended for exactly that::
+
+    $ keymgr example.com. list
+    $ keymgr example.com. set new_KSK_id publish=+0 active=+0
+    $ keymgr example.com. delete old_KSK_id         # do NOT in case of a CSK
+    $ keymgr example.com. set ZSK_id pub-only=true
+    $ keymgr example.com. list
+    $ knotc zone-keys-load +keepsoa example.com.
+
+After this, the DNSKEY RRset contains the new KSK and is signed by it. It also contains the
+lost ZSK which the rest of the (frozen) zone is signed with, therefore, this new state
+preserves the whole trust chain down to individual RRsets. There is a different problem though.
+As the SOA has been unchanged, its ``serial`` field is also unincremented, so that propagation
+of the new zone contents to secondary servers needs to be performed manually, e.g. by calling
+``knotc zone-retransfer example.com.`` on them. In the case of ZONEMD presence, this also
+becomes invalid and its validation on secondaries needs to be overridden.
+
+The zone needs to remain public in this state for the duration of DNSKEY TTL. After that,
+we can finally promote the new KSK to CSK, and restore the zone operation by thawing
+the zone::
+
+    $ keymgr example.com. list
+    $ keymgr example.com. set new_KSK_id zsk=true
+    $ keymgr example.com. list
+    $ knotc zone-sign example.com.
+    $ knotc zone-thaw example.com.
+
+Now it is the time to re-enable automatic key management and after zone maximal TTL passes,
+we can delete the remaining lost ZSK::
+
+    $ keymgr example.com. list
+    $ keymgr example.com. delete ZSK_id
+
+As an alternative, when ending up with a CSK is not desired, it is also possible to generate and
+pre-publish a ZSK in the second step, and make it active in the third step, instead of promoting
+the new KSK to CSK.
+
+Loss of private keys during key roll-overs
+------------------------------------------
+
+Previous scenarios came with the assumption that the loss of private keys happens during
+normal zone operation when no key roll-over is taking place. Following sub-chapters briefly
+touch various cases of private key loss during different phases of roll-overs of different
+types.
+
+Loss of private keys during ZSK roll-over
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If both ZSKs were lost, promote the KSK to CSK. If only one ZSK was lost, the remaining
+one takes over. If the old ZSK is lost before the new one gets active, freeze the zone
+until the new ZSK has been published for the duration of DNSKEY TTL. Then set the remaining
+one to active and the lost one to public-only for the period of zone maximal TTL, delete
+it afterwards.
+
+In the cases of lost KSK or all keys, the procedure remains equal to non-roll-over situation.
+The manual policy suspends the roll-over and it continues (in case of KSK-only) or disappears
+(in case of all lost, as old ZSKs are deleted) afterwards.
+
+Loss of private keys during KSK roll-over
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If both KSKs were lost or all keys lost, follow the relevant non-roll-over procedure, while
+both KSKs together play the role of the original KSK.
+
+If just the old KSK was lost, it is possible to complete the roll-over nevertheless. With policy
+setting of ``unsafe-operation: privkey-missing``, the zone updates continue to function while
+the DNSKEY RRset remains unchanged until the removal of the old (lost) KSK.
+
+If just the new KSK was lost and it has not been submitted to the parent zone yet (the DS corresponds
+to the old KSK), the KSK roll-over can be simply reverted by deleting the new KSK, leading to some of
+the non-roll-over cases already described.
+
+If it is not the case above and only the ZSK was lost, promote the new (not the old) KSK to CSK.
+
+The final possibility is the loss of the new KSK which has already been submitted to the parent zone.
+In that case, the roll-over can be performed in reverse, with exchanged roles of old and new KSK,
+respectively, and works the same way as when the old KSK is lost.
+
+Loss of private keys during CSK roll-over
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If both CSKs were lost, follow the non-roll-over procedure with both playing the role of the
+old CSK. Otherwise, the goal is that the surviving CSK takes over the zone signing.
+
+First, switch to manual+unsafe policy. If the surviving CSK was not yet used for signing the zone,
+freeze the zone for the period of DNSKEY TTL. If the surviving CSK was not yet (or not anymore)
+submitted to the parent zone, submit it manually so that its DS appears there alongside the existing
+one. Set the surviving CSK as active and convert the lost one to KSK. After the parent DS TTL
+passes (or the zone maximal TTL, whichever is higher), conclude the rescue by deleting the lost
+key and reverting any configuration changes.
+
+Loss of private keys during algorithm roll-over
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If the new algorithm has not been submitted to the parent zone yet (the DS signals only the
+old algorithm), or if the parent DS has been already updated (signals only the new algorithm)
+AND its DS TTL has already passed (it has been updated for the period of its TTL), it is safe
+to remove the non-DS-signalled algorithm instantly by deleting all its keys, transposing the
+situation to some of non-roll-over cases. Depending on the presence of the deleted algorithm
+among DNSKEYs, it might violate the "conservative" algorithm roll-over approach (compliant to
+:rfc:`4035#section-2.2`, default in Knot DNS) and resemble the "liberal" approach, relying on the
+requirement that validators MUST accept any valid path. The emergency of lost keys in a complex
+situation does perhaps justify this relaxation.
+
+If the private key loss occurred just after the DS update and its TTL is still running, it is
+best to simply wait for this period. If any ZSKs were lost, the zone must be frozen for
+the period. If the new algorithm's KSK was lost, it is wise to generate one (non-published)
+immediately and submit its DS to the parent alongside the lost one, so that the relevant
+non-roll-over rescue scenario already begins with its most time-consuming phase.
 
 .. _Controlling a running daemon:
 

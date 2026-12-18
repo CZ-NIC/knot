@@ -75,6 +75,7 @@ typedef enum {
 	DNSKEY_GENERATE_SEP_ON    = (1 << 3), // SEP bit set on
 	DNSKEY_GENERATE_FOR_LATER = (1 << 4), // Pregenerated key for later automatic use.
 	DNSKEY_GENERATE_ADT_ON    = (1 << 5), // DELEG-awareness signaling flag
+	DNSKEY_GENERATE_PUB_ONLY  = (1 << 6), // Public-only flag
 } kdnssec_generate_flags_t;
 
 void normalize_generate_flags(kdnssec_generate_flags_t *flags);
@@ -166,10 +167,11 @@ knot_kasp_keystore_t *knot_store_for_key(knot_kasp_keystore_t *keystores, bool k
  * \param ctx            Zone signing context.
  * \param keyset_ptr     Resulting zone keyset.
  * \param verbose        Print key summary into log.
+ * \param fail_return    Keep resulting keyset if not validated successfully.
  *
  * \return Error code, KNOT_EOK if successful.
  */
-int load_zone_keys(kdnssec_ctx_t *ctx, zone_keyset_t *keyset_ptr, bool verbose);
+int load_zone_keys(kdnssec_ctx_t *ctx, zone_keyset_t *keyset_ptr, bool verbose, bool fail_return);
 
 /*!
  * \brief Free structure with zone keys and associated DNSSEC contexts.

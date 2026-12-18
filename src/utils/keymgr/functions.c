@@ -228,6 +228,7 @@ static bool genkeyargs(int argc, char *argv[], bool just_timing, key_params_t *k
 		bitmap_set(flags, DNSKEY_GENERATE_ZSK, known_params->is_csk ||
 		                                       !known_params->is_ksk);
 		bitmap_set(flags, DNSKEY_GENERATE_FOR_LATER, known_params->is_for_later);
+		bitmap_set(flags, DNSKEY_GENERATE_PUB_ONLY, known_params->is_pub_only);
 	}
 
 	// generate algorithms field
@@ -276,6 +277,8 @@ static bool genkeyargs(int argc, char *argv[], bool just_timing, key_params_t *k
 			bitmap_set(flags, DNSKEY_GENERATE_SEP_ON, res);
 		} else if (same_command_bool(argv[i], "for-later", &res)) {
 			bitmap_set(flags, DNSKEY_GENERATE_FOR_LATER, res);
+		} else if (same_command_bool(argv[i], "pub-only", &res)) {
+			bitmap_set(flags, DNSKEY_GENERATE_PUB_ONLY, res);
 		}else if (same_command_bool(argv[i], "adt", &res)) {
 			bitmap_set(flags, DNSKEY_GENERATE_ADT_ON, res);
 		} else if (!init_timestamps(argv[i], timing)) {
@@ -718,6 +721,7 @@ static int import_key(kdnssec_ctx_t *ctx, unsigned backend, const char *param,
 	kkey->is_ksk = (flags & DNSKEY_GENERATE_KSK);
 	kkey->is_zsk = (flags & DNSKEY_GENERATE_ZSK);
 	kkey->is_for_later = (flags & DNSKEY_GENERATE_FOR_LATER);
+	kkey->is_pub_only = (flags & DNSKEY_GENERATE_PUB_ONLY);
 
 	// append to zone
 	ret = kasp_zone_append(ctx->zone, kkey);
@@ -1035,6 +1039,7 @@ int keymgr_set_timing(knot_kasp_key_t *key, int argc, char *argv[])
 	kdnssec_generate_flags_t flags = ((key->is_ksk ? DNSKEY_GENERATE_KSK : 0) |
 	                                  (key->is_zsk ? DNSKEY_GENERATE_ZSK : 0) |
 	                                  (key->is_for_later ? DNSKEY_GENERATE_FOR_LATER : 0) |
+	                                  (key->is_pub_only ? DNSKEY_GENERATE_PUB_ONLY : 0) |
 	                                  ((dnssec_key_get_flags(key->key) & KNOT_DNSKEY_FLAG_ADT) ? DNSKEY_GENERATE_ADT_ON : 0));
 	kdnssec_generate_flags_t flags_prev = flags;
 
@@ -1045,6 +1050,7 @@ int keymgr_set_timing(knot_kasp_key_t *key, int argc, char *argv[])
 		}
 		key->timing = temp;
 		key->is_for_later = (flags & DNSKEY_GENERATE_FOR_LATER);
+		key->is_pub_only = (flags & DNSKEY_GENERATE_PUB_ONLY);
 		if (flags_prev != flags) {
 			normalize_generate_flags(&flags);
 			key->is_ksk = (flags & DNSKEY_GENERATE_KSK);
@@ -1118,16 +1124,13 @@ static void print_key_brief(const knot_kasp_key_t *key, key_info_t *info,
 		printf(" %sADT%s", COL_BLUE(c), COL_RST(c));
 	}
 
-	if (key->is_pub_only) {
-		printf(" %s%spublic-only%s", COL_BOLD(c), COL_MGNT(c), COL_RST(c));
-	}
-
 	if (key->is_for_later) {
 		printf(" %s%sfor-later%s", COL_BOLD(c), COL_MGNT(c), COL_RST(c));
 	}
 
-	assert(info->missing || info->ks_name);
-	if (info->undecrypt) {
+	if (key->is_pub_only) {
+		printf(" %s%spublic-only%s", COL_BOLD(c), COL_MGNT(c), COL_RST(c));
+	} else if (info->undecrypt) {
 		printf(" %s%sundecryptable%s", COL_BOLD(c), COL_YELW(c), COL_RST(c));
 	} else if (info->missing) {
 		printf(" %s%smissing%s", COL_BOLD(c), COL_YELW(c), COL_RST(c));
@@ -1187,7 +1190,7 @@ static void print_key_full(const knot_kasp_key_t *key, key_info_t *info,
 	       (info->undecrypt ? "yes" : "no "), (info->missing ? "yes" : "no "),
 	       (trash ? "yes" : "no "));
 
-	if (info->missing) {
+	if (info->missing || key->is_pub_only) {
 		printf(" keystore=-/-");
 	} else {
 		assert(info->ks_name);
@@ -1232,7 +1235,7 @@ static void print_key_json(const knot_kasp_key_t *key, key_info_t *info,
 
 	const char *ks_type = "-";
 	const char *ks_name = ks_type;
-	if (!info->missing) {
+	if (!info->missing && !key->is_pub_only) {
 		ks_type = keystore_str(info->backend);
 		assert(info->ks_name);
 		ks_name = info->ks_name;

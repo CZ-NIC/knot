@@ -196,6 +196,7 @@ int kdnssec_generate_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
 	key->is_ksk = (flags & DNSKEY_GENERATE_KSK);
 	key->is_zsk = (flags & DNSKEY_GENERATE_ZSK);
 	key->is_for_later = (flags & DNSKEY_GENERATE_FOR_LATER);
+	key->is_pub_only = (flags & DNSKEY_GENERATE_PUB_ONLY);
 	key->timing.created = ctx->now;
 
 	r = kasp_zone_append(ctx->zone, key);
@@ -335,7 +336,7 @@ static bool alg_has_active_zsk(kdnssec_ctx_t *ctx, uint8_t alg)
 	for (size_t i = 0; i < ctx->zone->num_keys; i++) {
 		knot_kasp_key_t *k = &ctx->zone->keys[i];
 		if (dnssec_key_get_algorithm(k->key) == alg &&
-		    k->is_zsk && is_active(&k->timing, ctx->now)) {
+		    k->is_zsk && !k->is_pub_only && is_active(&k->timing, ctx->now)) {
 			return true;
 		}
 	}
@@ -562,6 +563,11 @@ static int load_private_keys(kdnssec_ctx_t *ctx, zone_keyset_t *keyset)
 		case KNOT_EOK:
 		case KNOT_EEXIST:
 			break;
+		case KNOT_ENOENT:
+			if (ctx->policy->unsafe & UNSAFE_PRIVKEY) {
+				continue;
+			}
+			// FALLTHROUGH
 		default:
 			log_zone_error(ctx->zone->dname,
 			               "DNSSEC, key %d, failed to load private key (%s)",
@@ -608,7 +614,7 @@ static int log_key_sort(const void *a, const void *b)
 /*!
  * \brief Load zone keys and init cryptographic context.
  */
-int load_zone_keys(kdnssec_ctx_t *ctx, zone_keyset_t *keyset_ptr, bool verbose)
+int load_zone_keys(kdnssec_ctx_t *ctx, zone_keyset_t *keyset_ptr, bool verbose, bool fail_return)
 {
 	if (!ctx || !keyset_ptr) {
 		return KNOT_EINVAL;
@@ -656,19 +662,19 @@ int load_zone_keys(kdnssec_ctx_t *ctx, zone_keyset_t *keyset_ptr, bool verbose)
 	if (ret != KNOT_EOK) {
 		log_zone_error(ctx->zone->dname, "DNSSEC, keys validation failed (%s)",
 		               knot_strerror(ret));
-		free_zone_keys(&keyset);
-		return ret;
 	}
 
-	ret = load_private_keys(ctx, &keyset);
-	if (ret != KNOT_EOK) {
-		free_zone_keys(&keyset);
-		return ret;
+	if (ret == KNOT_EOK) {
+		ret = load_private_keys(ctx, &keyset);
 	}
 
-	*keyset_ptr = keyset;
+	if (ret != KNOT_EOK && !fail_return) {
+		free_zone_keys(&keyset);
+	} else {
+		*keyset_ptr = keyset;
+	}
 
-	return KNOT_EOK;
+	return ret;
 }
 
 /*!
