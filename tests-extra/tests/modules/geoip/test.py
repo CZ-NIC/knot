@@ -66,6 +66,27 @@ for i in range(1, dname_count + 1):
         print("  - net: 127.255." + str(geo_id) + ".0/24", file=net3_conf)
         print("    A: 126.257." + str(geo_id) + ".0", file=net3_conf)
         geo_id += 1
+
+# Hierarchical views for testing relookup in less specific views.
+se_id = iso_codes.index("SE") + 1
+gb_id = iso_codes.index("GB") + 1
+se_client = "127.255." + str(se_id) + ".0"
+gb_client = "127.255." + str(gb_id) + ".0"
+print("video.example.com:", file=geo_conf)
+print("  - geo: \"SE;" + str(se_id) + "\"", file=geo_conf)
+print("    A: 192.0.2.35", file=geo_conf)
+print("  - geo: \"SE;*\"", file=geo_conf)
+print("    TXT: regional", file=geo_conf)
+print("  - geo: \"*\"", file=geo_conf)
+print("    CNAME: global.example.net.", file=geo_conf)
+print("video.example.com:", file=net_conf)
+print("  - net: " + se_client + "/24", file=net_conf)
+print("    A: 192.0.2.35", file=net_conf)
+print("  - net: 127.255.0.0/16", file=net_conf)
+print("    TXT: regional", file=net_conf)
+print("  - net: 127.0.0.0/8", file=net_conf)
+print("    CNAME: global.example.net.", file=net_conf)
+
 geo_conf.close()
 net_conf.close()
 net2_conf.close()
@@ -109,6 +130,33 @@ for i in range(1, 1000):
     resp = knot.dig("d1.example.com", "AAAA", source=random_client)
     resp.check(rcode="NOERROR", rdata="1::4")
 
+MOD_TTL = 1234 # Set by ModGeoip.
+
+def check_relookup(geo_mode):
+    name = "video.example.com."
+    cname = "global.example.net."
+    # The most specific view contains the type.
+    resp = knot.dig(name, "A", source=se_client)
+    resp.check(rcode="NOERROR", rdata="192.0.2.35", ttl=MOD_TTL)
+    # The type is in the parent view.
+    resp = knot.dig(name, "TXT", source=se_client)
+    resp.check(rcode="NOERROR", rdata="\"regional\"", ttl=MOD_TTL)
+    # CNAME is in the root view, mustn't fall through to the zone (TTL 3600).
+    resp = knot.dig(name, "CNAME", source=se_client)
+    resp.check(rcode="NOERROR", rdata=cname, ttl=MOD_TTL)
+    resp = knot.dig(name, "AAAA", source=se_client)
+    resp.check_record(section="answer", rtype="CNAME", rdata=cname, ttl=MOD_TTL)
+    # A client outside the most specific view.
+    resp = knot.dig(name, "A", source=gb_client)
+    resp.check_record(section="answer", rtype="CNAME", rdata=cname, ttl=MOD_TTL)
+    resp = knot.dig(name, "TXT", source=gb_client)
+    if geo_mode:
+        resp.check_record(section="answer", rtype="CNAME", rdata=cname, ttl=MOD_TTL)
+    else:
+        resp.check(rcode="NOERROR", rdata="\"regional\"", ttl=MOD_TTL)
+
+check_relookup(True)
+
 # Restart with subnet module.
 knot.clear_modules(zone)
 knot.add_module(zone, mod_subnet)
@@ -138,6 +186,8 @@ for i in range(1, 1000):
 
     resp = knot.dig("d1.example.com", "AAAA", source=random_client)
     resp.check(rcode="NOERROR", rdata="1::4")
+
+check_relookup(False)
 
 # Switch subnet file.
 if RELOAD_OVERWRITE:

@@ -912,18 +912,28 @@ static knotd_in_state_t geoip_process(knotd_in_state_t state, knot_pkt_t *pkt,
 		netmask = view->subnet_prefix;
 	}
 
+	// Update ECS if used. The response depends on the client location
+	// even if it's finally answered from the zone.
+	if (qdata->ecs != NULL && netmask > 0) {
+		qdata->ecs->scope_len = netmask;
+	}
+
 	// Fetch the correct rrset from found view.
 	knot_rrset_t *rr = NULL;
 	knot_rrset_t *rrsig = NULL;
 	find_rr_in_view(qtype, view, &rr, &rrsig);
 
+	// If the view doesn't contain the requested rrtype (nor CNAME), try
+	// the less specific views, which the client also belongs to.
+	if (ctx->mode != MODE_WEIGHTED) {
+		while (rr == NULL && view != &data->views[view->prev]) {
+			view = &data->views[view->prev];
+			find_rr_in_view(qtype, view, &rr, &rrsig);
+		}
+	}
+
 	// Answer the query if possible.
 	if (rr != NULL) {
-		// Update ECS if used.
-		if (qdata->ecs != NULL && netmask > 0) {
-			qdata->ecs->scope_len = netmask;
-		}
-
 		uint16_t rotate = ctx->rotate ? knot_wire_get_id(qdata->query->wire) : 0;
 		knot_pkt_put_rotate(pkt, KNOT_COMPR_HINT_QNAME, rr, rotate, 0);
 		if (ctx->dnssec && knot_pkt_has_dnssec(qdata->query) && rrsig != NULL) {

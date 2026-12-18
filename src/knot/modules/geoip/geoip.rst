@@ -3,17 +3,32 @@
 ``geoip`` — Geography-based responses
 =====================================
 
-This module offers response tailoring based on client's
-subnet, geographic location, or a statistical weight. It supports GeoIP databases
-in the MaxMind DB format, such as `GeoIP2 <https://dev.maxmind.com/geoip/geoip2/downloadable/>`_
-or the free version `GeoLite2 <https://dev.maxmind.com/geoip/geoip2/geolite2/>`_.
+This module tailors responses to individual clients based on their subnet,
+their geographic location, or a statistical weight. For each configured domain
+name, the :ref:`mod-geoip_config-file` defines alternative sets of records,
+called views. According to the :ref:`mod-geoip_mode`, the module answers from:
+
+- ``subnet`` – the view with the most specific subnet containing the client
+  address,
+- ``geodb`` – the view with the most specific location of the client address,
+  as looked up in a GeoIP database in the MaxMind DB format, such as
+  `GeoIP2 <https://dev.maxmind.com/geoip/geoip2/downloadable/>`_ or the free
+  version `GeoLite2 <https://dev.maxmind.com/geoip/geoip2/geolite2/>`_,
+- ``weighted`` – a randomly picked view, with a probability given by its weight.
+
+The module works on top of the zone contents. Queries for domain names not
+present in the configuration file, or from clients not matching any view, are
+answered from the zone as usual. See :ref:`mod-geoip_configuration-file` for
+details on how the views are selected.
 
 The module can be enabled only per zone.
 
 .. NOTE::
    If :ref:`EDNS Client Subnet<server_edns-client-subnet>` support is enabled
-   and if a query contains this option, the module takes advantage of this
-   information to provide a more accurate response.
+   and if a query contains this option, the client subnet from the option is
+   used instead of the query source address to provide a more accurate response.
+   The scope prefix length of the response is set whenever a view matches the
+   client, even if the query is finally answered from the zone.
 
 DNSSEC support
 --------------
@@ -98,6 +113,8 @@ An example configuration:
        module: mod-geoip/default
 
 
+.. _mod-geoip_configuration-file:
+
 Configuration file
 ------------------
 
@@ -118,6 +135,17 @@ This file has the following simple format:
    domain-name2:
    ...
 
+Each list item of a domain name is a view, which defines the records served to
+the clients matching its ``geo``, ``net``, or ``weight`` value.
+
+In the subnet and geo modes, a client is served from the most specific view
+matching it (the longest subnet prefix or the most detailed location). If this
+view contains neither the requested record type nor CNAME, the less specific
+views also matching the client are tried, from the most specific one. For example,
+``10.0.0.0/16`` and then ``10.0.0.0/8`` for a client matching ``10.0.0.0/24``,
+or ``US;*`` and then ``*`` for a client matching ``US;Las Vegas``. If none of
+them contains the record type, the query is answered from the zone. This
+fallback doesn't apply to the weighted mode.
 
 Module configuration examples
 -----------------------------
