@@ -13,6 +13,8 @@
  * \param contents        Zone contents to digest.
  * \param algorithm       Algorithm to use.
  * \param ignore_dnssec   Skip DNSSEC-related records while computing the digest.
+ * \param duration        Output: computation duration in millis [ms].
+ * \param meminfo         Output: textual summary of occupied persistent memory.
  * \param out_digest      Output: buffer with computed hash (to be freed).
  * \param out_size        Output: size of the resulting hash.
  *
@@ -20,6 +22,7 @@
  */
 int zone_contents_digest(const zone_contents_t *contents, int algorithm,
                          bool ignore_dnssec,
+                         double *duration, char meminfo[256],
                          uint8_t **out_digest, size_t *out_size);
 
 /*!

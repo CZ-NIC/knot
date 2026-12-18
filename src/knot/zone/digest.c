@@ -6,6 +6,8 @@
 #include <stdio.h>
 
 #include "knot/zone/digest.h"
+
+#include "knot/common/log.h"
 #include "knot/dnssec/rrset-sign.h"
 #include "knot/updates/zone-update.h"
 #include "contrib/wire_ctx.h"
@@ -83,6 +85,7 @@ static int digest_rrset(knot_rrset_t *rrset, bool is_apex, void *vctx)
 
 int zone_contents_digest(const zone_contents_t *contents, int algorithm,
                          bool ignore_dnssec,
+                         double *duration, char meminfo[256],
                          uint8_t **out_digest, size_t *out_size)
 {
 	if (out_digest == NULL || out_size == NULL) {
@@ -108,6 +111,8 @@ int zone_contents_digest(const zone_contents_t *contents, int algorithm,
 		return ret;
 	}
 
+	struct timespec beg = time_now();
+
 	zone_tree_sorted2rr_it_t it = { 0 };
 	ret = zone_tree_sorted2rr_it_begin(contents->nodes, contents->nsec3_nodes, &it);
 	bool is_apex = true;
@@ -132,16 +137,24 @@ int zone_contents_digest(const zone_contents_t *contents, int algorithm,
 	free(ctx.buf);
 	*out_digest = res.data;
 	*out_size = res.size;
+
+	struct timespec end = time_now();
+	*duration = time_diff_ms(&beg, &end);
+	meminfo[0] = '\0';
+
 	return ret;
 }
 
 static int verify_zonemd(const knot_rdata_t *zonemd, const zone_contents_t *contents,
-                         bool ignore_dnssec)
+                         bool ignore_dnssec,
+                         double *duration, char meminfo[256])
 {
 	uint8_t *computed = NULL;
 	size_t comp_size = 0;
 	int ret = zone_contents_digest(contents, knot_zonemd_algorithm(zonemd),
-	                               ignore_dnssec, &computed, &comp_size);
+	                               ignore_dnssec,
+	                               duration, meminfo,
+	                               &computed, &comp_size);
 	if (ret != KNOT_EOK) {
 		return ret;
 	}
@@ -238,7 +251,12 @@ int zone_contents_digest_verify(const zone_contents_t *contents, bool ignore_dns
 		rr = knot_rdataset_next(rr);
 	}
 
-	return supported == NULL ? KNOT_ENOTSUP : verify_zonemd(supported, contents, ignore_dnssec);
+	double duration = 0.0;
+	char meminfo[256] = { 0 };
+
+	int ret = supported == NULL ? KNOT_ENOTSUP : verify_zonemd(supported, contents, ignore_dnssec, &duration, meminfo);
+	log_zone_debug(contents->apex->owner, "ZONEMD verified in %.02f seconds%s (%s)", duration / 1000.0, meminfo, knot_strerror(ret));
+	return ret;
 }
 
 static ptrdiff_t zonemd_hash_offs(void)
@@ -252,6 +270,9 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 	if (update == NULL) {
 		return KNOT_EINVAL;
 	}
+
+	double duration = 0.0;
+	char meminfo[256] = { 0 };
 
 	uint8_t zero = 0, *digest = &zero;
 	size_t dsize = sizeof(zero);
@@ -267,7 +288,8 @@ int zone_update_add_digest(struct zone_update *update, int algorithm, bool place
 			return KNOT_EOK;
 		}
 	} else {
-		int ret = zone_contents_digest(update->new_cont, algorithm, false, &digest, &dsize);
+		int ret = zone_contents_digest(update->new_cont, algorithm, false, &duration, meminfo, &digest, &dsize);
+		log_zone_debug(update->zone->name, "ZONEMD computed in %.02f seconds%s (%s)", duration / 1000.0, meminfo, knot_strerror(ret));
 		if (ret != KNOT_EOK) {
 			return ret;
 		}
