@@ -91,6 +91,32 @@ static int aggreg_to_txt(
 	YP_CHECK_RET;
 }
 
+// RRL mod stat indices
+enum {
+	RRL_SLIPPED=0,
+	RRL_DROPPED,
+	RRL_DROPPED_TIME,
+	RRL_DROPPED4,
+	RRL_DROPPED6,
+	RRL_SLIPPED4,
+	RRL_SLIPPED6,
+	RRL_DROPPED_TIME4,
+	RRL_DROPPED_TIME6,
+	RRL_STAT_END,
+};
+
+const char * stat_names[] = {
+	[RRL_SLIPPED]       = "slipped",
+	[RRL_DROPPED]       = "dropped",
+	[RRL_DROPPED_TIME]  = "dropped-time",
+	[RRL_DROPPED4]      = "dropped4",
+	[RRL_DROPPED6]      = "dropped6",
+	[RRL_SLIPPED4]      = "slipped4",
+	[RRL_SLIPPED6]      = "slipped6",
+	[RRL_DROPPED_TIME4] = "dropped-time4",
+	[RRL_DROPPED_TIME6] = "dropped-time6",
+};
+
 const yp_item_t rrl_conf[] = {
 	{ MOD_INST_LIMIT,    YP_TINT, YP_VINT = { 1, INST_MAX, 125 } },
 	{ MOD_RATE_LIMIT,    YP_TINT, YP_VINT = { 0, INST_MAX * 1000, 50 } },
@@ -184,7 +210,13 @@ static knotd_proto_state_t protolimit_start(knotd_proto_state_t state,
 	rrl_log_params_t log = { .mod = mod, .proto = params->proto };
 	if (rrl_query(ctx->time_table, params->remote, &log) != KNOT_EOK) {
 		thrd->skip = true;
-		knotd_mod_stats_incr(mod, params->thread_id, 2, 0, 1);
+		knotd_mod_stats_incr(mod, params->thread_id, RRL_DROPPED_TIME, 0, 1);
+		bool v4 = params->remote->ss_family == AF_INET;
+		if (v4) {
+			knotd_mod_stats_incr(mod, params->thread_id, RRL_DROPPED_TIME4, 0, 1);
+		} else {
+			knotd_mod_stats_incr(mod, params->thread_id, RRL_DROPPED_TIME6, 0, 1);
+		}
 		return ctx->dry_run ? state : KNOTD_PROTO_STATE_BLOCK;
 	} else {
 		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thrd->start_time);
@@ -252,14 +284,26 @@ static knotd_state_t ratelimit_apply(knotd_state_t state, knot_pkt_t *pkt,
 		return state;
 	}
 
+	bool v4 = knotd_qdata_remote_addr(qdata)->ss_family == AF_INET;
+
 	if (rrl_slip_roll(ctx->slip)) {
 		// Slip the answer.
-		knotd_mod_stats_incr(mod, qdata->params->thread_id, 0, 0, 1);
+		knotd_mod_stats_incr(mod, qdata->params->thread_id, RRL_SLIPPED, 0, 1);
+		if (v4) {
+			knotd_mod_stats_incr(mod, qdata->params->thread_id, RRL_SLIPPED4, 0, 1);
+		} else {
+			knotd_mod_stats_incr(mod, qdata->params->thread_id, RRL_SLIPPED6, 0, 1);
+		}
 		qdata->err_truncated = true;
 		return ctx->dry_run ? state : KNOTD_STATE_FAIL;
 	} else {
 		// Drop the answer.
-		knotd_mod_stats_incr(mod, qdata->params->thread_id, 1, 0, 1);
+		knotd_mod_stats_incr(mod, qdata->params->thread_id, RRL_DROPPED, 0, 1);
+		if (v4) {
+			knotd_mod_stats_incr(mod, qdata->params->thread_id, RRL_DROPPED4, 0, 1);
+		} else {
+			knotd_mod_stats_incr(mod, qdata->params->thread_id, RRL_DROPPED6, 0, 1);
+		}
 		return ctx->dry_run ? state : KNOTD_STATE_NOOP;
 	}
 }
@@ -337,20 +381,13 @@ int rrl_load(knotd_mod_t *mod)
 		}
 	}
 
-	int ret = knotd_mod_stats_add(mod, "slipped", 1, NULL);
-	if (ret != KNOT_EOK) {
-		ctx_free(ctx);
-		return ret;
-	}
-	ret = knotd_mod_stats_add(mod, "dropped", 1, NULL);
-	if (ret != KNOT_EOK) {
-		ctx_free(ctx);
-		return ret;
-	}
-	ret = knotd_mod_stats_add(mod, "dropped-time", 1, NULL);
-	if (ret != KNOT_EOK) {
-		ctx_free(ctx);
-		return ret;
+	int ret = 0;
+	for (unsigned int i = 0; i < RRL_STAT_END; ++i) {
+		knotd_mod_stats_add(mod, stat_names[i], 1, NULL);
+		if (ret != KNOT_EOK) {
+			ctx_free(ctx);
+			return ret;
+		}
 	}
 
 	/* The explicit reference of the AVX2 variant ensures the optimized
