@@ -219,6 +219,7 @@ static void event_wrap(worker_task_t *task)
 
 	zone_t *zone = task->ctx;
 	zone_events_t *events = &zone->events;
+	pthread_cond_t *blocking = NULL;
 
 	pthread_mutex_lock(&events->mx);
 	zone_event_type_t type = get_next_event(events);
@@ -226,12 +227,10 @@ static void event_wrap(worker_task_t *task)
 	 * clock step back, long timer clamping). Don't run the event early,
 	 * just plan it again. */
 	if (!valid_event(type) || event_get_time(events, type) > time(NULL)) {
-		events->running = 0;
 		pthread_mutex_unlock(&events->mx);
-		reschedule(events, false); // no-op if no valid event
-		return;
+		goto done;
 	}
-	pthread_cond_t *blocking = events->blocking[type];
+	blocking = events->blocking[type];
 	events->type = type;
 	event_set_time(events, type, 0);
 	zone_evflag_t flags = events->flags[type];
@@ -261,6 +260,9 @@ static void event_wrap(worker_task_t *task)
 		               info->name, knot_strerror(ret));
 	}
 
+done:
+	/* Hold reschedule_lock while clearing 'running', so that the zone can't be
+	 * freed until the rescheduling is finished. */
 	pthread_mutex_lock(&events->reschedule_lock);
 	pthread_mutex_lock(&events->mx);
 	events->running = 0;
