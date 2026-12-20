@@ -6,6 +6,7 @@ import re
 import shutil
 from subprocess import Popen, check_output
 from dnstest.context import Context
+from dnstest.redis import Redis
 from dnstest.server import Server
 from dnstest.utils import *
 # Initializes global random generator
