@@ -3,4 +3,4 @@ dnspython==2.8.0 # other versions may break some tests
 jsonschema
 psutil
 pyyaml
-redis[hiredis]
+redis

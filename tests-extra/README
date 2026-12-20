@@ -1,85 +1,141 @@
 Prerequisites:
---------------
+==============
 
-python3
-dnspython >=2.2.0 (python3-dnspython)
-psutil            (python3-psutil)
-bind9
-dnssec-signzone   (bind9-utils)
-dnssec-keygen     (bind9-utils)
-dnssec-verify     (bind9-utils)
-certtool          (gnutls-bin)
-ldnsutils
-lsof
-gawk
-objdump
-softhsm2
-(valgrind)
-(gdb)
+Tools are listed with their Debian/Ubuntu package names in parentheses.
+
+Required:
+  python3         (python3)         >= 3.12 with --namespaces
+  named           (bind9)
+  dnssec-*        (bind9-utils)
+  ldns-*          (ldnsutils)
+  Python modules  (see Python modules)
+
+Required by some tests only:
+  certtool        (gnutls-bin)
+  tcpdump         (tcpdump)
+  softhsm2-util   (softhsm2)
+  objdump         (binutils)
+  redis-*         (redis-server)
+  gawk            (gawk)
+
+Required without --namespaces:
+  lsof            (lsof)
+
+Required with --namespaces:
+  ip              (iproute2)
+
+Required with --xdp:
+  setpriv         (util-linux)
+
+Optional:
+  valgrind        (valgrind)
+  gdb, vgdb       (gdb, valgrind)
 
 Python modules:
 ---------------
 
-To install necessary Python modules using pip, run:
+The Python modules are listed in requirements.txt. Note that dnspython is pinned
+there, other versions may break some tests. Install them either from
+the distribution repository (Debian/Ubuntu):
+
+Required:
+  dnspython       (python3-dnspython)
+  psutil          (python3-psutil)
+
+Required by some tests only:
+  pyyaml          (python3-yaml)
+  jsonschema      (python3-jsonschema)
+  aioquic         (python3-aioquic)
+  redis           (python3-redis)
+
+Or via pip:
+$ python3 -m venv .venv
+$ source .venv/bin/activate
 $ pip install -r requirements.txt
 
-Configure options:
-------------------
+Host setup:
+===========
 
-To not skip any test, run configure as such:
-$ ./configure --with-gc-interval=30 --with-module-dnstap=yes --enable-quic --enable-redis
+The setup.sh script in this directory prepares the host. The settings are not
+persistent, re-run the script after reboot.
+$ ./setup.sh
 
-Optional loopback addresses configuration:
-------------------------------------------
+For testing an ASAN/UBSAN build, source the script with --asan, and optionally
+with --libknot to set the path to a shared libknot library built without ASAN:
+$ source ./setup.sh --asan [--libknot <path>]
 
-# for i in {1..64}; do sudo ip address add 127.0.1.$i/32 dev lo; done
-# for i in {1..64}; do sudo ip address add ::1$i/128 dev lo; done
+Manual host setup:
+==================
 
-Ubuntu:
--------
-
-Disable apparmor protection for system Bind:
+Disable AppArmor protection for system BIND (Ubuntu):
 $ sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.named
-or
+or permanently:
 $ sudo ln -s /etc/apparmor.d/usr.sbin.named /etc/apparmor.d/disable/
-$ sudo /etc/init.d/apparmor restart
+$ sudo systemctl reload apparmor
 
-Allow ptrace:
-# echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope
-or
-# vim /etc/sysctl.d/10-ptrace.conf
-# kernel.yama.ptrace_scope = 0
+Optionally allow ptrace for attaching a debugger:
+$ echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope
+or permanently, add this line to /etc/sysctl.d/10-ptrace.conf:
+kernel.yama.ptrace_scope = 0
 
-For the use of namespaces allow the creation of namespaces by unprivileged users:
+To use namespaces, allow unprivileged users to create them (Ubuntu):
 $ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-For massive parallelization over SSH, the following limit must be increased:
-$ echo 1000000 | sudo tee /sys/fs/cgroup/system.slice/ssh.service/pids.max
+For massive parallelization over SSH, increase the process limit:
+$ echo 2000000 | sudo tee /sys/fs/cgroup/system.slice/ssh.service/pids.max
+
+Optional loopback addresses:
+$ for i in {1..64}; do sudo ip address add 127.0.1.$i/32 dev lo; done
+$ for i in {1..64}; do sudo ip address add ::1$i/128 dev lo; done
 
 XDP:
 ----
 
-XDP testing with Valgrind requires running under root. Testing with ASAN is
-possible with a capability-granting wrapper. To create it, enter the directory with
-this README and run:
+XDP testing with Valgrind requires running as root. Testing with or without ASAN
+is possible with a capability-granting wrapper:
 
-$ cp "$(readlink -f "$(which setpriv)")" ./xdp_setpriv
-$ sudo setcap "cap_setpcap,cap_sys_admin,cap_net_admin,cap_net_raw,cap_bpf,cap_sys_resource,cap_ipc_lock,cap_sys_ptrace,cap_dac_override+eip" ./xdp_setpriv
+$ cp "$(readlink -f "$(command -v setpriv)")" ./xdp_setpriv
+$ sudo setcap "<capabilities>+eip" ./xdp_setpriv
 
-IPv4 note:
-  XDP on 127.0.0.1 needs net.ipv4.conf.lo.accept_local=1, and
-  net.ipv4.conf.lo.route_localnet=1 because the replies sent by
-  knotd through AF_XDP loop back with a local source address
-  and the kernel drops them otherwise. With --namespaces the runner sets this
-  inside each test's network namespace, so nothing is needed. Without
-  --namespaces, set it on the host:
+where <capabilities> are XDP_KNOTD_CAPS and XDP_OTHER_CAPS from setup.sh,
+joined with a comma.
 
-  $ sudo sysctl -w net.ipv4.conf.lo.accept_local=1
-  $ sudo sysctl -w net.ipv4.conf.lo.route_localnet=1
-
-  This changes the host's network configuration; revert it afterwards if needed.
+XDP on 127.0.0.1 without --namespaces requires:
+$ sudo sysctl -w net.ipv4.conf.lo.accept_local=1
+$ sudo sysctl -w net.ipv4.conf.lo.route_localnet=1
 
 Tcpdump:
 --------
 
-$ sudo setcap "CAP_NET_RAW+ep" `which tcpdump`
+$ sudo setcap "CAP_NET_RAW+ep" "$(command -v tcpdump)"
+
+Configure options:
+==================
+
+To run all tests without skipping any, configure with:
+$ ./configure --with-gc-interval=30 --with-module-dnstap=yes --enable-quic --enable-redis
+
+Environment variables:
+======================
+
+The binaries and other parameters used by the tests can be changed with
+environment variables, mostly KNOT_TEST_*, listed with their defaults in
+tools/dnstest/params.py. By default, the Knot DNS binaries are taken from this
+source tree and other tools from PATH. A binary that is set but not found stops
+the run, an empty value disables it, e.g. KNOT_TEST_VALGRIND= runs the tests
+without Valgrind. The variables of each run are recorded in environment.log in
+its results directory.
+
+Examples:
+=========
+
+Run all tests 4 times in 16 parallel jobs, each test in its own network
+namespace, with XDP enabled:
+$ ./runtests.py -j 16 -n 4 -N -x
+
+Re-run the specified tests with the random seeds of a previous run, as stored
+in seeds.json in its results directory:
+$ ./runtests.py -s /tmp/knottest-<timestamp>-<suffix>/seeds.json basic/flags ddns/basic
+
+With -n, seeds.json keeps only one seed per test case. To reproduce a failed
+repetition, use the seed.json in its own directory, <set>/<case>__<n>/.
