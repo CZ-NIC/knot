@@ -26,7 +26,6 @@ from dnstest.libknot import libknot
 import dnstest.module
 import dnstest.response
 import dnstest.update
-import distutils.dir_util
 from shutil import copyfile
 import threading
 # Initializes global random generator
@@ -1012,11 +1011,6 @@ class Server(object):
         if not os.path.exists(d):
             os.makedirs(d)
         return d
-
-    def use_keys(self, zone):
-        zone = zone_arg_check(zone)
-        # copy all keys, even for other zones
-        distutils.dir_util.copy_tree(zone.key_dir, self.keydir, update=True)
 
     def dnssec(self, zone):
         return self.conf_ss("policy", zone)
