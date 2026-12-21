@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Extract private (and public) keys from a SoftHSMv2 file-backed token store
+Extract private keys from a SoftHSMv2 file-backed token store
 and write them as PEM files.
 
 This reimplements SoftHSMv2's on-disk object format and its SecureDataManager
@@ -13,13 +13,12 @@ Edwards (ed25519, ed448). Only the file backend (objectstore.backend = file)
 is supported.
 
 Usage:
-    python3 softhsm_extract_pem.py --pin 1234 --conf /path/to/softhsm.conf -o outdir
     python3 softhsm_extract_pem.py --pin 1234 --token-dir /path/to/tokens -o outdir
-    SOFTHSM2_CONF=... python3 softhsm_extract_pem.py --pin 1234 -o outdir
 
-Private keys are written as "<key-id>.pem" (unencrypted PKCS#8); with --pubkeys
-public keys are written as "<key-id>.pub.pem". <key-id> is the hex CKA_ID the
-key had in the HSM, which is also the key id Knot used for a PKCS#11 keystore.
+The token directory is the "directories.tokendir" from softhsm2.conf.
+Private keys are written as "<key-id>.pem" (unencrypted PKCS#8). <key-id> is
+the hex CKA_ID the key had in the HSM, which is also the key id Knot used for
+a PKCS#11 keystore.
 
 Importing the keys into Knot DNS
 --------------------------------
@@ -87,7 +86,6 @@ CKA_EXPONENT_1   = 0x00000126
 CKA_EXPONENT_2   = 0x00000127
 CKA_COEFFICIENT  = 0x00000128
 CKA_EC_PARAMS    = 0x00000180
-CKA_EC_POINT     = 0x00000181
 
 # SoftHSM vendor attributes holding the wrapped master key (in token.object)
 CKA_VENDOR_SOFTHSM = 0x80005348
@@ -95,7 +93,7 @@ CKA_OS_SOPIN   = CKA_VENDOR_SOFTHSM + 4   # 0x8000534C
 CKA_OS_USERPIN = CKA_VENDOR_SOFTHSM + 5   # 0x8000534D
 
 # CKO_* object classes
-CKO_PUBLIC_KEY, CKO_PRIVATE_KEY, CKO_SECRET_KEY = 2, 3, 4
+CKO_PRIVATE_KEY = 3
 # CKK_* key types
 CKK_RSA, CKK_EC, CKK_EC_EDWARDS = 0x00, 0x03, 0x40
 
@@ -274,58 +272,7 @@ def build_private_key(attrs, master):
     raise ValueError("unsupported key type: %r" % ktype)
 
 
-def build_public_key(attrs, master=None):
-    a = plaintext_view(attrs, master) if master is not None else attrs
-    ktype = a.get(CKA_KEY_TYPE)
-    if ktype == CKK_RSA:
-        n = int_from_bytes(a[CKA_MODULUS])
-        e = int_from_bytes(a[CKA_PUBLIC_EXP])
-        return rsa.RSAPublicNumbers(e, n).public_key()
-    if ktype in (CKK_EC, CKK_EC_EDWARDS):
-        params = bytes(a.get(CKA_EC_PARAMS, b""))
-        kind, curve = EC_CURVES.get(params, (None, None))
-        point = _unwrap_der_octet_string(a[CKA_EC_POINT])
-        if kind == "ecdsa":
-            return ec.EllipticCurvePublicKey.from_encoded_point(curve, point)
-        if kind == "ed25519":
-            return ed25519.Ed25519PublicKey.from_public_bytes(point)
-        if kind == "ed448":
-            return ed448.Ed448PublicKey.from_public_bytes(point)
-    raise ValueError("unsupported public key type: %r" % ktype)
-
-
-def _unwrap_der_octet_string(b):
-    if len(b) >= 2 and b[0] == 0x04:
-        ln = b[1]
-        if ln & 0x80:
-            nbytes = ln & 0x7f
-            ln = int_from_bytes(b[2:2 + nbytes])
-            return b[2 + nbytes:2 + nbytes + ln]
-        return b[2:2 + ln]
-    return b
-
-
 # ---- Store discovery --------------------------------------------------------
-def token_dir_from_conf(conf_path):
-    with open(conf_path) as f:
-        for line in f:
-            line = line.strip()
-            if line.startswith("directories.tokendir"):
-                return line.split("=", 1)[1].strip()
-    return None
-
-
-def find_token_dir(args):
-    if args.token_dir:
-        return args.token_dir
-    conf = args.conf or os.environ.get("SOFTHSM2_CONF")
-    if conf and os.path.isfile(conf):
-        td = token_dir_from_conf(conf)
-        if td:
-            return td
-    raise SystemExit("error: specify --token-dir, --conf, or set SOFTHSM2_CONF")
-
-
 def load_token(token_path):
     """Return (master_key_blobs dict, [object attrs...]) for one token dir."""
     objs = []
@@ -367,14 +314,12 @@ def safe_name(attrs):
 def main():
     ap = argparse.ArgumentParser(description="Export SoftHSMv2 keys as PEM.")
     ap.add_argument("--pin", required=True, help="user PIN of the token")
-    ap.add_argument("--conf", help="softhsm.conf (else $SOFTHSM2_CONF)")
-    ap.add_argument("--token-dir", help="tokens/ directory (overrides conf)")
+    ap.add_argument("--token-dir", required=True,
+                    help="SoftHSM tokens directory (directories.tokendir)")
     ap.add_argument("-o", "--outdir", default=".", help="output directory")
-    ap.add_argument("--pubkeys", action="store_true",
-                    help="also write public keys")
     args = ap.parse_args()
 
-    token_root = find_token_dir(args)
+    token_root = args.token_dir
     if not os.path.isdir(token_root):
         raise SystemExit("error: token dir not found: %s" % token_root)
     os.makedirs(args.outdir, exist_ok=True)
@@ -399,34 +344,23 @@ def main():
             continue
 
         for name, attrs in objs:
-            cls = attrs.get(CKA_CLASS)
+            if attrs.get(CKA_CLASS) != CKO_PRIVATE_KEY:
+                continue
             try:
-                if cls == CKO_PRIVATE_KEY:
-                    key = build_private_key(attrs, master)
-                    pem = key.private_bytes(
-                        serialization.Encoding.PEM,
-                        serialization.PrivateFormat.PKCS8,
-                        serialization.NoEncryption(),
-                    )
-                    fn = os.path.join(args.outdir,
-                                      safe_name(plaintext_view(attrs, master))
-                                      + ".pem")
-                    with open(fn, "wb") as f:
-                        f.write(pem)
-                    os.chmod(fn, 0o600)
-                    print("wrote private key: %s" % fn)
-                    total += 1
-                elif cls == CKO_PUBLIC_KEY and args.pubkeys:
-                    key = build_public_key(attrs)
-                    pem = key.public_bytes(
-                        serialization.Encoding.PEM,
-                        serialization.PublicFormat.SubjectPublicKeyInfo,
-                    )
-                    fn = os.path.join(args.outdir, safe_name(attrs) + ".pub.pem")
-                    with open(fn, "wb") as f:
-                        f.write(pem)
-                    print("wrote public key:  %s" % fn)
-                    total += 1
+                key = build_private_key(attrs, master)
+                pem = key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption(),
+                )
+                fn = os.path.join(args.outdir,
+                                  safe_name(plaintext_view(attrs, master))
+                                  + ".pem")
+                with open(fn, "wb") as f:
+                    f.write(pem)
+                os.chmod(fn, 0o600)
+                print("wrote private key: %s" % fn)
+                total += 1
             except Exception as e:
                 sys.stderr.write("error: object %s: %s\n" % (name, e))
 
