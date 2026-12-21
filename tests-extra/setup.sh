@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# If sourced, don't expand aliases of the calling shell in the functions below.
+setup_aliases="$(shopt -p expand_aliases)"
+shopt -u expand_aliases
+
 setup_usage() {
   echo "Usage: source ${BASH_SOURCE[0]} [--asan] [--libknot <path>]" >&2
   echo "       ${BASH_SOURCE[0]}" >&2
@@ -20,13 +24,13 @@ setup_err() { printf 'error: %s\n' "$*" >&2; rc=1; }
 # The state is kept in sudo_state, a local variable of setup_main.
 setup_sudo() {
   if [[ -z $sudo_state ]]; then
-    if sudo -n true 2>/dev/null; then
+    if command sudo -n true 2>/dev/null; then
       sudo_state=ok
     else
       local int_trap
       int_trap="$(trap -p INT)"
       trap ':' INT
-      if sudo -v; then
+      if command sudo -v; then
         sudo_state=ok
       else
         sudo_state=no
@@ -34,7 +38,8 @@ setup_sudo() {
       if [[ -n $int_trap ]]; then eval "$int_trap"; else trap - INT; fi
     fi
   fi
-  [[ $sudo_state == ok ]] && sudo "$@"
+  # 'command' skips a possible shell function named sudo.
+  [[ $sudo_state == ok ]] && command sudo "$@"
 }
 
 setup_system() {
@@ -112,6 +117,9 @@ setup_libknot() {
 
 setup_main() {
   local rc=0 script_dir asan=0 libknot="" sudo_state=""
+  # Use only system binaries, especially with sudo, not the ones from the user's
+  # PATH. Local, so the PATH of the calling shell is kept if sourced.
+  local PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -149,8 +157,11 @@ setup_main() {
 
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
   setup_main "$@"
-  # Don't leave the script's functions in the sourcing shell, $? keeps the status.
-  eval "unset -f setup_usage setup_log setup_err setup_sudo setup_system setup_xdp_setpriv setup_asan setup_libknot setup_main; return $?"
+  setup_rc=$?
+  eval "$setup_aliases"
+  # Don't leave the script's functions and variables in the sourcing shell.
+  eval "unset -f setup_usage setup_log setup_err setup_sudo setup_system setup_xdp_setpriv setup_asan setup_libknot setup_main
+        unset setup_aliases setup_rc; return $setup_rc"
 else
   setup_main "$@"
   exit $?
