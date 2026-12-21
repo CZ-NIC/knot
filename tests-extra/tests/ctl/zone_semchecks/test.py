@@ -18,6 +18,7 @@ ZONE_NAME = "testzone."
 
 t.start()
 
+knot.ctl_wait()
 ctl.connect(os.path.join(knot.dir, "knot.sock"))
 
 # Add new zone.

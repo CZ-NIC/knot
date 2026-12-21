@@ -26,7 +26,6 @@ from dnstest.libknot import libknot
 import dnstest.module
 import dnstest.response
 import dnstest.update
-import distutils.dir_util
 from shutil import copyfile
 import threading
 # Initializes global random generator
@@ -1013,11 +1012,6 @@ class Server(object):
             os.makedirs(d)
         return d
 
-    def use_keys(self, zone):
-        zone = zone_arg_check(zone)
-        # copy all keys, even for other zones
-        distutils.dir_util.copy_tree(zone.key_dir, self.keydir, update=True)
-
     def dnssec(self, zone):
         return self.conf_ss("policy", zone)
 
@@ -1474,6 +1468,16 @@ class Knot(Server):
         tcp = super()._check_socket("tcp", self.port)
         udp = super()._check_socket("udp", self.port)
         return (tcp and udp)
+
+    def ctl_wait(self, timeout=10): # in Bind9 case, self.listening() also covers the ctl TCP socket
+        for i in range(timeout):
+            try:
+                if not os.path.exists(self.ctl_sock_rnd(name_only=True)):
+                    raise Exception("not exists")
+                self.ctl("status", availability=False, custom_parm=["-t", "1"])
+                return
+            except:
+                time.sleep(1)
 
     def wait_function(self, wait=False): # needed for compatibility with Bind class
         pass

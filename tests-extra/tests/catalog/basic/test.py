@@ -11,7 +11,6 @@ import glob
 import os
 import shutil
 from subprocess import DEVNULL, PIPE, Popen
-import subprocess
 import random
 
 def check_keys(server, zone_name, expect_keys):
@@ -65,7 +64,11 @@ resp = master.dig("not-cataloged3.", "SOA")
 resp.check(rcode="REFUSED")
 
 # Updating a cataloged zone
-subprocess.run(["sed", "-i", "s/10001/10002/;$s/$/\\nxyz A 1.2.3.4/", member_zonefile(master, "cataloged1.")])
+zf = member_zonefile(master, "cataloged1.")
+with open(zf) as f:
+    data = f.read().replace("10001", "10002")
+with open(zf, "w") as f:
+    f.write(data + "\nxyz A 1.2.3.4\n")
 master.ctl("zone-reload cataloged1.")
 t.sleep(4)
 resp = slave.dig("xyz.cataloged1.", "A", dnssec=True)

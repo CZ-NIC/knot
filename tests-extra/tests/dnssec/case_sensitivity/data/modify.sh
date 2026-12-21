@@ -22,7 +22,7 @@ script=$2
 
 add=0
 remove=0
-for change in $(grep -o -m1 'expected-changes .*' "$script" | sed 's/\s\+/\t/g'); do
+for change in $(grep -o -m1 'expected-changes .*' "$script"); do
 	case "$change" in
 	+*) add=${change#?} ;;
 	-*) remove=${change#?} ;;
