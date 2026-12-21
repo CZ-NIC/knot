@@ -2144,7 +2144,7 @@ DNSSEC policy configuration.
      keystore: keystore_id ...
      manual: BOOL
      single-type-signing: BOOL
-     algorithm: rsasha1 | rsasha1-nsec3-sha1 | rsasha256 | rsasha512 | ecdsap256sha256 | ecdsap384sha384 | ed25519 | ed448
+     algorithm: rsasha1 | rsasha1-nsec3-sha1 | rsasha256 | rsasha512 | ecdsap256sha256 | ecdsap384sha384 | ed25519 | ed448 | mldsa44
      ksk-size: SIZE
      zsk-size: SIZE
      ksk-shared: BOOL
