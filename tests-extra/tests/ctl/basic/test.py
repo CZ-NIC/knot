@@ -21,6 +21,7 @@ ctl = libknot.control.KnotCtl()
 ZONE_NAME = "testzone."
 
 t.start()
+knot.ctl_wait()
 
 sockname = knot.ctl_sock_rnd(name_only=True)
 ctl.connect(os.path.join(knot.dir, sockname))

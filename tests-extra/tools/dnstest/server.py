@@ -1469,6 +1469,16 @@ class Knot(Server):
         udp = super()._check_socket("udp", self.port)
         return (tcp and udp)
 
+    def ctl_wait(self, timeout=10): # in Bind9 case, self.listening() also covers the ctl TCP socket
+        for i in range(timeout):
+            try:
+                if not os.path.exists(self.ctl_sock_rnd(name_only=True)):
+                    raise Exception("not exists")
+                self.ctl("status", availability=False, custom_parm=["-t", "1"])
+                return
+            except:
+                time.sleep(1)
+
     def wait_function(self, wait=False): # needed for compatibility with Bind class
         pass
 

@@ -16,6 +16,7 @@ t.link(zone, knot)
 ctl = libknot.control.KnotCtl()
 
 t.start()
+knot.ctl_wait()
 
 ctl.connect(os.path.join(knot.dir, "knot.sock"))
 ctl.send_block(cmd="zone-begin", zone=zone[0].name)

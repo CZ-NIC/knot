@@ -35,6 +35,7 @@ knot.gen_confile()
 knot.ctl("conf-import %s" % knot.confile, availability=False)
 knot.stop()
 knot.start()
+knot.ctl_wait()
 
 ctl.connect(os.path.join(knot.dir, "knot.sock"))
 
