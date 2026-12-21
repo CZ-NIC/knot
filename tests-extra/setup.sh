@@ -97,7 +97,7 @@ setup_xdp_setpriv() {
 
 setup_asan() {
   setup_log "Setting environment for ASAN/UBSAN"
-  export KNOT_TEST_VALGRIND=
+  export KNOT_TEST_VALGRIND=""
   export UBSAN_OPTIONS=halt_on_error=1
 }
 
