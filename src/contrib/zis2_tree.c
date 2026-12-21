@@ -17,9 +17,18 @@
 #define mm_free(mm, ptr)   free(ptr)
 #endif
 
-#define INITIAL_CAPACITY 8
 #define HAS_BITMAP (false)
 #define BITMAP_SIZE (HAS_BITMAP ? 32 : 0)
+
+// Allocation strategy tuning parameters.
+#define INITIAL_CAPACITY   8      // Any node has at least this capacity.
+#define GROWTH_RATIO       1.6    // Full node increases capacity by this factor.
+#define SHRINK_GAP         1      // After shrinking a node, there must remain this number of free slots for re-growth.
+
+static zis2_size_t zis2_size_max(zis2_size_t a, zis2_size_t b)
+{
+	return a > b ? a : b;
+}
 
 /*
  * Tree structure:
@@ -271,13 +280,13 @@ static int node_add(zis2_tree_t *t, zis2_node_t **pn, const zis2_char_t *hash)
 		}
 	}
 	if (n->size == n->capacity) {
-		ret = node_realloc(t, pn, n->capacity, n->capacity * 2);
+		ret = node_realloc(t, pn, n->capacity, n->capacity * GROWTH_RATIO);
 		if (ret != 0) {
 			node_free(t, add);
 			return ret;
 		}
 		n = *pn;
-		node_adjust_capacity(t, n, n->capacity * 2);
+		node_adjust_capacity(t, n, n->capacity * GROWTH_RATIO);
 	}
 	node_grow(t, n, at);
 	invalidate_hash_at(t, n, at);
@@ -320,9 +329,10 @@ static int node_rem(zis2_tree_t *t, zis2_node_t **pn, const zis2_char_t *hash)
 	if (isbranch(t, n) && HAS_BITMAP) {
 		node_bitmap_set(t, n, hash[n->depth], false);
 	}
-	if (n->capacity >= n->size * 2 + 2 && n->capacity >= 2 * INITIAL_CAPACITY) {
-		zis2_size_t old_capacity = n->capacity;
-		node_adjust_capacity(t, n, old_capacity / 2);
+	zis2_size_t old_capacity = n->capacity;
+	zis2_size_t new_capacity = zis2_size_max(n->size + SHRINK_GAP, INITIAL_CAPACITY);
+	if (new_capacity * GROWTH_RATIO <= old_capacity) {
+		node_adjust_capacity(t, n, new_capacity);
 		ret = node_realloc(t, pn, old_capacity, n->capacity);
 	}
 	return ret;
