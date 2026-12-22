@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <urcu.h>
 
+#include "contrib/macros.h"
 #include "libknot/libknot.h"
 #include "knot/common/log.h"
 #include "knot/events/events.h"
@@ -62,6 +63,11 @@ static const event_info_t *get_event_info(zone_event_type_t type)
 static bool valid_event(zone_event_type_t type)
 {
 	return (type > ZONE_EVENT_INVALID && type < ZONE_EVENT_COUNT);
+}
+
+static bool user_event(zone_event_type_t type, const zone_events_t *events)
+{
+	return valid_event(type) && (events->flags[type] & ZONE_EVFLAG_USER);
 }
 
 bool ufreeze_applies(zone_event_type_t type)
@@ -146,10 +152,10 @@ static zone_event_type_t get_next_event(zone_events_t *events)
 /*!
  * \brief Fined time of next scheduled event.
  */
-static time_t get_next_time(zone_events_t *events)
+static time_t get_next_time(zone_events_t *events, zone_event_type_t *next_type)
 {
-	zone_event_type_t type = get_next_event(events);
-	return valid_event(type) ? event_get_time(events, type) : 0;
+	*next_type = get_next_event(events);
+	return valid_event(*next_type) ? event_get_time(events, *next_type) : 0;
 }
 
 /*!
@@ -184,7 +190,8 @@ static void reschedule(zone_events_t *events, bool mx_handover)
 
 	pthread_mutex_unlock(&events->mx);
 
-	int ret = evsched_schedule(events->event, diff * 1000);
+	/* Avoid uint32 overflow of milliseconds, event_wrap() re-checks and reschedules. */
+	int ret = evsched_schedule(events->event, MIN(diff, UINT32_MAX / 1000) * 1000);
 
 	pthread_mutex_unlock(&events->reschedule_lock);
 
@@ -212,15 +219,18 @@ static void event_wrap(worker_task_t *task)
 
 	zone_t *zone = task->ctx;
 	zone_events_t *events = &zone->events;
+	pthread_cond_t *blocking = NULL;
 
 	pthread_mutex_lock(&events->mx);
 	zone_event_type_t type = get_next_event(events);
-	if (!valid_event(type)) {
-		events->running = 0;
+	/* The scheduler may rarely fire prematurely (e.g. a race of two reschedules,
+	 * clock step back, long timer clamping). Don't run the event early,
+	 * just plan it again. */
+	if (!valid_event(type) || event_get_time(events, type) > time(NULL)) {
 		pthread_mutex_unlock(&events->mx);
-		return;
+		goto done;
 	}
-	pthread_cond_t *blocking = events->blocking[type];
+	blocking = events->blocking[type];
 	events->type = type;
 	event_set_time(events, type, 0);
 	zone_evflag_t flags = events->flags[type];
@@ -250,6 +260,9 @@ static void event_wrap(worker_task_t *task)
 		               info->name, knot_strerror(ret));
 	}
 
+done:
+	/* Hold reschedule_lock while clearing 'running', so that the zone can't be
+	 * freed until the rescheduling is finished. */
 	pthread_mutex_lock(&events->reschedule_lock);
 	pthread_mutex_lock(&events->mx);
 	events->running = 0;
@@ -354,7 +367,8 @@ void _zone_events_schedule_at(zone_t *zone, ...)
 	pthread_mutex_lock(&events->reschedule_lock);
 	pthread_mutex_lock(&events->mx);
 
-	time_t old_next = get_next_time(events);
+	zone_event_type_t next_type;
+	time_t old_next = get_next_time(events, &next_type);
 
 	// update timers
 	for (int type = va_arg(args, int); valid_event(type); type = va_arg(args, int)) {
@@ -371,8 +385,11 @@ void _zone_events_schedule_at(zone_t *zone, ...)
 	}
 
 	// reschedule if changed
-	time_t next = get_next_time(events);
-	if (old_next != next) {
+	time_t next = get_next_time(events, &next_type);
+	if (old_next != next || user_event(next_type, events)) {
+		// The USER flag is set before _zone_events_schedule_at, so old_next already
+		// reflects the pending non-frozen event, therefore it is necessary to reschedule
+		// even if next equals the (changed) old_next.
 		reschedule(events, true); // unlocks events->mx
 	} else {
 		pthread_mutex_unlock(&events->mx);
@@ -394,9 +411,6 @@ void zone_events_schedule_flags(zone_t *zone, zone_event_type_t type, time_t at,
 	pthread_mutex_unlock(&events->mx);
 
 	zone_events_schedule_at(zone, type, at);
-
-	// reschedule because get_next_event result changed outside of _zone_events_schedule_at
-	reschedule(events, false);
 }
 
 int zone_events_schedule_blocking(zone_t *zone, zone_event_type_t type, zone_evflag_t flags, struct timespec *timeout)
