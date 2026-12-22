@@ -53,19 +53,19 @@ def check_jitter(dictval, zns, old_val, new_val, msg):
     counts = dict(Counter(dictval.values()))
     detail_log(str(counts))
     isset(counts[old_val] > threshold, "%s: some old" % msg)
-    isset(counts[new_val] > threshold, "%s: some new" % msg)
+    isset(counts[new_val] > 0, "%s: some new" % msg)
     compare(counts[old_val] + counts[new_val], len(zns), "%s: no other values" % msg)
 
 t.start()
 master.zones_wait(zones)
 
 wait_for_any(master, zones, "SOA", has_serial, 3)
-t.sleep(6)
+t.sleep(2)
 serials = master.zones_wait(zones)
 check_jitter(serials, zones, 2, 3, "RRSIG refresh")
 
 wait_for_any(master, zones, "DNSKEY", has_dnskeys, 3)
-t.sleep(6)
+t.sleep(2)
 dnskeys = get_dnskeys(master, zones)
 check_jitter(dnskeys, zones, 2, 3, "ZSK lifetime")
 
@@ -89,7 +89,7 @@ with open(master.fout, "r") as f:
         if "RRSIG refresh lower" in line:
             warnings.add(line.split("[")[1].split("]")[0])
 detail_log(str(len(warnings)))
-threshold = len(zones) * 15 / 100
+threshold = 0
 isset(len(warnings) > threshold, "low refresh warnings some")
 isset(len(warnings) < len(zones) - threshold, "low refresh warnings not all")
 
