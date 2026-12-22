@@ -726,16 +726,6 @@ static int commit_journal(conf_t *conf, zone_update_t *update)
 	return ret;
 }
 
-static int redis_wr_rr(const knot_rrset_t *rr, void *ctx)
-{
-	return zone_redis_write_rrset(ctx, rr);
-}
-
-static int redis_wr_node(zone_node_t *node, void *ctx)
-{
-	return zone_redis_write_node(ctx, node);
-}
-
 static int commit_redis(conf_t *conf, zone_update_t *update)
 {
 	uint8_t db_instance = 0;
@@ -765,19 +755,14 @@ static int commit_redis(conf_t *conf, zone_update_t *update)
 		return ret;
 	}
 
-	if (incremental) {
-		txn.removals = true;
-		ret = zone_update_foreach(update, false, redis_wr_rr, &txn);
-		if (ret == KNOT_EOK) {
-			txn.removals = false;
-			ret = zone_update_foreach(update, true, redis_wr_rr, &txn);
-		}
-	} else {
-		ret = zone_contents_apply(update->new_cont, redis_wr_node, &txn);
-		if (ret == KNOT_EOK) {
-			ret = zone_contents_nsec3_apply(update->new_cont, redis_wr_node, &txn);
-		}
+	zone_update_it_t it = { 0 };
+	ret = zone_update_it_begin(&it, update, incremental ? UPDATE_IT_BOTH : UPDATE_IT_NEWZONE);
+	while (ret == KNOT_EOK && !zone_update_it_finished(&it)) {
+		txn.removals = !zone_update_it_addition(&it);
+		ret = zone_redis_write_rrset(&txn, zone_update_it_val(&it));
+		zone_update_it_next(&it);
 	}
+	ret = zone_update_it_free(&it, ret);
 
 	if (ret == KNOT_EOK) {
 		ret = zone_redis_txn_commit(&txn);
