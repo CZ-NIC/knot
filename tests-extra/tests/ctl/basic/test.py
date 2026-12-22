@@ -91,6 +91,12 @@ ctl.send_block(cmd="zone-set", zone=ZONE_NAME, owner="@", ttl="3600", rtype="A",
                data="192.168.0.1")
 resp = ctl.receive_block()
 
+ctl.send_block(cmd="zone-diff", zone=ZONE_NAME)
+resp = ctl.receive_block()
+
+isset("A" in resp[ZONE_NAME][ZONE_NAME], "txn A presence")
+isset("192.168.0.1" in resp[ZONE_NAME][ZONE_NAME]["A"]["data"], "txn A rdata")
+
 ctl.send_block(cmd="zone-get", zone=ZONE_NAME, owner="@")
 resp = ctl.receive_block()
 
