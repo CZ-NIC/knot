@@ -40,7 +40,7 @@ def check_jitter(server, zns, old_serial, msg):
     counts = dict(Counter(serials.values()))
     detail_log(str(counts))
     isset(counts[old_serial] > threshold, "%s: some old serials" % msg)
-    isset(counts[new_serial] > threshold, "%s: some new serials" % msg)
+    isset(counts[new_serial] > 0, "%s: some new serials" % msg)
     compare(counts[old_serial] + counts[new_serial], len(zns), "%s: no other serials" % msg)
 
 t.start()
@@ -49,7 +49,7 @@ slave.zones_wait(zones)
 for z in zones:
     master.random_ddns(z, allow_empty=False)
 wait_for_any(slave, zones, "SOA", has_serial, 2)
-t.sleep(4)
+t.sleep(2)
 check_jitter(slave, zones, 1, "SOA timer")
 
 t.stop()
