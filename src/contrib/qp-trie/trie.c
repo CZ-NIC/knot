@@ -858,7 +858,7 @@ static int ns_next_leaf(nstack_t *ns, const bool skip_prefixed)
 		t = ns->stack[ns->len - 1];
 		node_t *p = ns->stack[ns->len - 2];
 		uint ci = twig_number(t, p);
-		if (skip_prefixed && ci == 0 && hastwig(t, BMP_NOBYTE)) {
+		if (skip_prefixed && ci == 0 && hastwig(p, BMP_NOBYTE)) {
 			// Keys in the subtree of p are suffixes of the key of t,
 			// so we've got to go one level higher
 			// (this can't happen more than once)

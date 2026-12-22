@@ -178,14 +178,11 @@ void trie_it_next_loop(trie_it_t *it);
 /*! \brief Advance iterator to the previous element, looping to last after first. */
 void trie_it_prev_loop(trie_it_t *it);
 
-/*! \brief Advance iterator to the next element while ignoring the subtree.
- *
- * \note Another formulation: skip keys that are prefixed by the current key.
- * \TODO: name, maybe _unprefixed?  The thing is that in the "subtree" meaning
- * doesn't correspond to how the pointers go in the implementation,
- * but we may not care much for implementation in the API...
+/*!
+ * \brief Advance the iterator to the next element, skipping keys that have
+ * the current key as a prefix.
  */
-void trie_it_next_nosub(trie_it_t *it);
+void trie_it_next_nosuffix(trie_it_t *it);
 
 /*! \brief Advance iterator to the longest prefix of the current key.
  *
