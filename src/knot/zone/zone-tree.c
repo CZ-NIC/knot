@@ -379,6 +379,9 @@ int zone_tree_it_double_begin(zone_tree_t *first, zone_tree_t *second, zone_tree
 		if (trie_it_finished(it->it) && second != NULL) { // first tree is empty
 			trie_it_free(it->it);
 			it->it = trie_it_begin(second->trie);
+			if (it->it == NULL) {
+				return KNOT_ENOMEM;
+			}
 			it->tree = second;
 			it->next_tree = NULL;
 		} else {
@@ -422,6 +425,9 @@ void zone_tree_it_next(zone_tree_it_t *it)
 		it->binode_second = ((it->tree->flags & ZONE_TREE_BINO_SECOND) ? 1 : 0);
 		it->next_tree = NULL;
 		it->it = trie_it_begin(it->tree->trie);
+		if (it->it == NULL) {
+			it->ret = KNOT_ENOMEM;
+		}
 		assert(it->sub_root == NULL);
 	}
 }

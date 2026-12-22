@@ -1420,7 +1420,10 @@ static bool zone_update_it_find_rrset(zone_update_it_t *it)
 	while (it->node_pos >= n->rrset_count) {
 		zone_tree_it_next(&it->tree_it);
 		if (zone_tree_it_finished(&it->tree_it)) {
-			if (it->what == UPDATE_IT_BOTH) {
+			if (it->tree_it.ret != KNOT_EOK) {
+				it->ret = it->tree_it.ret;
+				return false;
+			} else if (it->what == UPDATE_IT_BOTH) {
 				it->ret = zone_update_it_free(it, KNOT_EOK);
 				if (it->ret == KNOT_EOK) {
 					it->ret = zone_update_it_begin(it, it->update, UPDATE_IT_ADDITIONS | (it->full_rrs ? UPDATE_IT_FULL_RRS : 0));

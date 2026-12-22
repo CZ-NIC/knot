@@ -45,6 +45,8 @@ typedef struct {
 
 	zone_tree_t *next_tree;
 	knot_dname_t *sub_root;
+
+	int ret; /*!< Set if the iteration finished prematurely due to an error. */
 } zone_tree_it_t;
 
 typedef struct {
@@ -308,6 +310,8 @@ void zone_tree_it_del(zone_tree_it_t *it);
 
 /*!
  * \brief Move the iteration to next node.
+ *
+ * \note If switching to the second tree fails, the iteration is finished and it->ret is set.
  */
 void zone_tree_it_next(zone_tree_it_t *it);
 
