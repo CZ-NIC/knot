@@ -66,8 +66,13 @@ size_t trie_weight(const trie_t *tbl);
 trie_val_t* trie_get_try(trie_t *tbl, const trie_key_t *key, uint32_t len);
 
 /*!
- * \brief Return pointer to the minimum.  Optionally with key and its length. */
-trie_val_t* trie_get_first(trie_t *tbl, trie_key_t **key, uint32_t *len);
+ * \brief Return pointer to the value of the first item, or NULL if the trie is empty.
+ *
+ * \param tbl  Trie.
+ * \param key  (optional) Set to the key stored inside the trie; it must not be modified.
+ * \param len  (optional) Set to the key length.
+ */
+trie_val_t* trie_get_first(trie_t *tbl, const trie_key_t **key, uint32_t *len);
 
 /*! \brief Search the trie including DNS wildcard semantics, returning NULL on failure.
  *
@@ -107,11 +112,20 @@ int trie_apply(trie_t *tbl, int (*f)(trie_val_t *, void *), void *d);
 int trie_del(trie_t *tbl, const trie_key_t *key, uint32_t len, trie_val_t *val);
 
 /*!
- * \brief Remove the first item, returning KNOT_EOK on success.
+ * \brief Remove the first item, optionally returning its key and/or value.
  *
- * You may optionally get the key and/or value.
- * The key is copied, so you need to pass sufficient len,
- * otherwise KNOT_ENOBUFS is returned.
+ * \param tbl  Trie.
+ * \param key  (optional) Buffer that the key is copied into.
+ * \param len  In: size of the key buffer; out: length of the key.
+ *             Mandatory if key!=NULL, otherwise optional and output only.
+ * \param val  (optional) Set to the deleted value.
+ *
+ * \retval KNOT_EOK      The item was removed.
+ * \retval KNOT_ENOENT   The trie is empty.
+ * \retval KNOT_EINVAL   The key buffer was passed without len.
+ * \retval KNOT_ENOBUFS  The key buffer is too small; len is set to the needed size.
+ *
+ * Nothing is removed unless KNOT_EOK is returned.
  */
 int trie_del_first(trie_t *tbl, trie_key_t *key, uint32_t *len, trie_val_t *val);
 

@@ -300,6 +300,42 @@ int main(int argc, char *argv[])
 	is_int(inserted, iterated, "trie: sorted iteration");
 	trie_it_free(it);
 
+	/* Errors of removing the first item; nothing may get removed. */
+	uint8_t first_buf[KEY_MAXLEN];
+	const uint8_t *first_key = NULL;
+	uint32_t first_len = 0;
+	val = trie_get_first(trie, &first_key, &first_len);
+	ok(val != NULL && strcmp(*val, keys[0]) == 0 && first_len == strlen(keys[0]) + 1 &&
+	   memcmp(first_key, keys[0], first_len) == 0, "trie: get first");
+	uint32_t len = first_len - 1;
+	is_int(KNOT_ENOBUFS, trie_del_first(trie, first_buf, &len, NULL), "trie: del first, short buffer");
+	is_int(first_len, len, "trie: del first, needed buffer size");
+	is_int(KNOT_EINVAL, trie_del_first(trie, first_buf, NULL, NULL), "trie: del first, missing length");
+	is_int(inserted, trie_weight(trie), "trie: del first, nothing removed on error");
+
+	/* Drain the trie from the first item. */
+	passed = true;
+	size_t removed = 0;
+	for (unsigned i = 0; i < key_count; ++i) {
+		if (i > 0 && strcmp(keys[i - 1], keys[i]) == 0) {
+			continue; /* Duplicate keys were inserted just once. */
+		}
+		trie_val_t del_val = NULL;
+		len = sizeof(first_buf);
+		int ret = trie_del_first(trie, first_buf, &len, &del_val);
+		if (ret != KNOT_EOK || len != strlen(keys[i]) + 1 ||
+		    memcmp(first_buf, keys[i], len) != 0 || del_val != keys[i] ||
+		    trie_weight(trie) != inserted - ++removed) {
+			diag("trie: del first mismatch on element '%u', ret = %d", i, ret);
+			passed = false;
+			break;
+		}
+	}
+	ok(passed, "trie: drain by deleting first");
+	is_int(0, trie_weight(trie), "trie: empty after drain");
+	ok(trie_get_first(trie, NULL, NULL) == NULL, "trie: get first, empty trie");
+	is_int(KNOT_ENOENT, trie_del_first(trie, NULL, NULL, NULL), "trie: del first, empty trie");
+
 	/* Cleanup */
 	for (unsigned i = 0; i < key_count; ++i) {
 		free(keys[i]);

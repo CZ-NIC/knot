@@ -493,7 +493,7 @@ static struct found find_first(trie_t *tbl)
 	};
 }
 
-trie_val_t* trie_get_first(trie_t *tbl, trie_key_t **key, uint32_t *len)
+trie_val_t* trie_get_first(trie_t *tbl, const trie_key_t **key, uint32_t *len)
 {
 	struct found found = find_first(tbl);
 	if (!found.l)
@@ -606,8 +606,10 @@ int trie_del_first(trie_t *tbl, trie_key_t *key, uint32_t *len, trie_val_t *val)
 	if (key) {
 		if (!len)
 			return KNOT_EINVAL;
-		if (*len < tkey(found.l)->len)
+		if (*len < tkey(found.l)->len) {
+			*len = tkey(found.l)->len; // let the caller know what is needed
 			return KNOT_ENOBUFS;
+		}
 		memcpy(key, tkey(found.l)->chars, tkey(found.l)->len);
 	}
 	if (len) { // makes sense even with key == NULL
