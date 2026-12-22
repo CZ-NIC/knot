@@ -166,6 +166,48 @@ static void test_wildcards(void)
 	ok(true, "trie: wildcard searches");
 }
 
+static void test_next_nosuffix(void)
+{
+	/* Sorted keys, inserted without the terminating zero, so they prefix each other. */
+	static const char *all[] = { "", "a", "ab", "abc", "abd", "ac", "b", "ba", "c", "ca", "cab" };
+	const size_t all_count = sizeof(all) / sizeof(all[0]);
+
+	/* Try with and without the empty key, which prefixes everything. */
+	for (size_t first = 0; first < 2; ++first) {
+		trie_t *trie = trie_create(NULL);
+		if (!trie) bail("trie_create");
+		for (size_t i = first; i < all_count; ++i) {
+			trie_val_t *val = trie_get_ins(trie, (const uint8_t *)all[i], strlen(all[i]));
+			if (!val) bail("trie_get_ins");
+			*val = (void *)all[i];
+		}
+
+		bool passed = true;
+		for (size_t i = first; i < all_count; ++i) {
+			size_t next = i + 1;
+			while (next < all_count && strncmp(all[next], all[i], strlen(all[i])) == 0) {
+				++next;
+			}
+			const char *expected = next < all_count ? all[next] : NULL;
+
+			trie_it_t *it = trie_it_begin(trie);
+			if (!it) bail("trie_it_begin");
+			int ret = trie_it_get_leq(it, (const uint8_t *)all[i], strlen(all[i]));
+			if (ret != KNOT_EOK) bail("trie_it_get_leq");
+			trie_it_next_nosuffix(it);
+			const char *got = trie_it_finished(it) ? NULL : *trie_it_val(it);
+			if (got != expected) {
+				diag("trie: nosuffix next of '%s' is '%s', expected '%s'", all[i],
+				     got ? got : "<end>", expected ? expected : "<end>");
+				passed = false;
+			}
+			trie_it_free(it);
+		}
+		ok(passed, "trie: next without subtree, %s empty key", first == 0 ? "with" : "without");
+		trie_free(trie);
+	}
+}
+
 int main(int argc, char *argv[])
 {
 	plan_lazy();
@@ -267,6 +309,9 @@ int main(int argc, char *argv[])
 
 	/* Test trie_get_try_wildcard(). */
 	test_wildcards();
+
+	/* Test trie_it_next_nosuffix(). */
+	test_next_nosuffix();
 
 	return 0;
 }
