@@ -38,18 +38,14 @@ static int init_incremental(zone_update_t *update, zone_t *zone, zone_contents_t
 		return ret;
 	}
 
-	if (update->flags & UPDATE_HYBRID) {
-		update->new_cont = old_contents;
-	} else {
-		ret = zone_contents_cow(old_contents, &update->new_cont);
-		if (ret != KNOT_EOK) {
-			changeset_clear(&update->change);
-			return ret;
-		}
+	ret = zone_contents_cow(old_contents, &update->new_cont);
+	if (ret != KNOT_EOK) {
+		changeset_clear(&update->change);
+		return ret;
 	}
 
 	uint32_t apply_flags = (update->flags & UPDATE_STRICT) ? APPLY_STRICT : 0;
-	apply_flags |= (update->flags & UPDATE_HYBRID) ? APPLY_UNIFY_FULL : 0;
+	apply_flags |= (update->flags & UPDATE_HYBRID) ? APPLY_UNIFY_FULL : 0; // TODO remove?
 	ret = apply_init_ctx(update->a_ctx, update->new_cont, apply_flags);
 	if (ret != KNOT_EOK) {
 		changeset_clear(&update->change);
@@ -131,6 +127,9 @@ static int init_base(zone_update_t *update, zone_t *zone, zone_contents_t *old_c
 
 	if (old_contents == NULL) {
 		old_contents = zone->contents; // don't obtain this pointer before any other zone_update ceased to exist!
+	} else {
+		update->orig_cont = old_contents;
+		zone_trees_unify_binodes(old_contents->nodes, old_contents->nsec3_nodes, true);
 	}
 
 	int ret = KNOT_EINVAL;
@@ -239,6 +238,19 @@ int zone_update_from_contents(zone_update_t *update, zone_t *zone_without_conten
 		return KNOT_ENOMEM;
 	}
 
+	zone_contents_t *orig = NULL;
+	if (!(flags & UPDATE_FULL)) {
+		orig = new_cont;
+		zone_trees_unify_binodes(new_cont->nodes, new_cont->nsec3_nodes, true);
+		new_cont = NULL;
+		int ret = zone_contents_cow(orig, &new_cont);
+		if (ret != KNOT_EOK) {
+			free(a_ctx);
+			changeset_clear(&update->change);
+			return ret;
+		}
+	}
+
 	uint32_t apply_flags = (flags & UPDATE_STRICT) ? APPLY_STRICT : 0;
 	int ret = apply_init_ctx(a_ctx, new_cont, apply_flags | APPLY_UNIFY_FULL);
 	if (ret != KNOT_EOK) {
@@ -259,6 +271,7 @@ int zone_update_from_contents(zone_update_t *update, zone_t *zone_without_conten
 	update->zone = zone_without_contents;
 	update->flags = flags;
 	update->new_cont = new_cont;
+	update->orig_cont = orig;
 
 	update->a_ctx = a_ctx;
 	update->change = ch;
@@ -409,12 +422,14 @@ void zone_update_clear(zone_update_t *update)
 
 	zone_contents_deep_free(update->init_cont);
 
-	if (update->flags & (UPDATE_FULL | UPDATE_HYBRID)) {
+	if (update->flags & UPDATE_FULL) {
 		apply_cleanup(update->a_ctx);
 		zone_contents_deep_free(update->new_cont);
 	} else {
 		apply_rollback(update->a_ctx);
 	}
+
+	zone_contents_deep_free(update->orig_cont);
 
 	free(update->a_ctx);
 	memset(update, 0, sizeof(*update));
@@ -486,7 +501,7 @@ int zone_update_add(zone_update_t *update, const knot_rrset_t *rrset)
 		return KNOT_ENOMEM;
 	}
 
-	if (update->flags & UPDATE_INCREMENTAL) {
+	if (update->flags & (UPDATE_INCREMENTAL | UPDATE_HYBRID)) {
 		if (rrset->type == KNOT_RRTYPE_SOA) {
 			// replace previous SOA
 			ret = apply_replace_soa(update->a_ctx, rrset);
@@ -496,7 +511,7 @@ int zone_update_add(zone_update_t *update, const knot_rrset_t *rrset)
 				update_affected_rrtype(update, rrset->type);
 			}
 		}
-	} else if (update->flags & (UPDATE_FULL | UPDATE_HYBRID)) {
+	} else if (update->flags & UPDATE_FULL) {
 		if (rrset->type == KNOT_RRTYPE_SOA) {
 			/* replace previous SOA */
 			ret = replace_soa(update->new_cont, rrset);
@@ -542,7 +557,7 @@ int zone_update_remove(zone_update_t *update, const knot_rrset_t *rrset)
 
 	int ret = KNOT_EOK;
 
-	if (update->flags & UPDATE_INCREMENTAL) {
+	if (update->flags & (UPDATE_INCREMENTAL | UPDATE_HYBRID)) {
 		if (rrset->type == KNOT_RRTYPE_SOA) {
 			/* SOA is replaced with addition */
 			if (update->flags & UPDATE_STRICT) {
@@ -557,7 +572,7 @@ int zone_update_remove(zone_update_t *update, const knot_rrset_t *rrset)
 				update_affected_rrtype(update, rrset->type);
 			}
 		}
-	} else if (update->flags & (UPDATE_FULL | UPDATE_HYBRID)) {
+	} else if (update->flags & UPDATE_FULL) {
 		zone_node_t *n = NULL;
 		ret = zone_contents_remove_rr(update->new_cont, rrset, &n);
 	} else {
@@ -891,6 +906,8 @@ typedef struct {
 	zone_contents_t *free_contents;
 	void (*free_method)(zone_contents_t *);
 
+	zone_contents_t *orig_contents; // FIXME remove?
+
 	apply_ctx_t *cleanup_apply;
 
 	size_t new_cont_size;
@@ -946,6 +963,8 @@ static void update_clear(struct rcu_head *param)
 	ctx->free_method(ctx->free_contents);
 	apply_cleanup(ctx->cleanup_apply);
 	free(ctx->cleanup_apply);
+
+	//update_free_zone(ctx->orig_contents);
 
 	call_mem_trim(ctx);
 
@@ -1146,6 +1165,8 @@ int zone_update_commit(conf_t *conf, zone_update_t *update)
 	conf_val_t val = conf_zone_get(conf, C_DNSSEC_SIGNING, update->zone->name);
 	bool dnssec = conf_bool(&val);
 
+	printf("COMIT fl %d zc %p orig %p no_ch %d\n", update->flags, update->zone->contents, update->orig_cont, zone_update_no_change(update));
+
 	if ((update->flags & UPDATE_INCREMENTAL) && zone_update_no_change(update)) {
 		if (dnssec && (update->flags & UPDATE_SIGNED_FULL)) {
 			zone_set_flag(update->zone, ZONE_LAST_SIGN_OK);
@@ -1273,15 +1294,17 @@ int zone_update_commit(conf_t *conf, zone_update_t *update)
 		changeset_clear(&update->extra_ch);
 	}
 	zone_contents_deep_free(update->init_cont);
+	update_free_zone(update->orig_cont);
 
 	update_clear_ctx_t *clear_ctx = calloc(1, sizeof(*clear_ctx));
 	if (clear_ctx != NULL) {
 		clear_ctx->retry_thread = &update->zone->update_clear_thr;
 		clear_ctx->free_contents = old_contents;
 		clear_ctx->free_method = (
-			(update->flags & (UPDATE_FULL | UPDATE_HYBRID)) ?
+			((update->flags & UPDATE_FULL) || update->orig_cont != NULL) ?
 			zone_contents_deep_free : update_free_zone
 		);
+		//clear_ctx->orig_contents = update->orig_cont;
 		clear_ctx->cleanup_apply = update->a_ctx;
 		clear_ctx->new_cont_size = update->new_cont->size;
 
