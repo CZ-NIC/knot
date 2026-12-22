@@ -55,6 +55,7 @@ typedef enum {
 	UPDATE_IT_REMOVALS  = 0,
 	UPDATE_IT_ADDITIONS = 1,
 	UPDATE_IT_BOTH      = 2,
+	UPDATE_IT_NEWZONE   = 3,
 
 	UPDATE_IT_FULL_RRS  = 0x10,
 } zone_update_what_t;
@@ -374,7 +375,7 @@ bool zone_update_it_apex(zone_update_it_t *it);
  */
 inline static bool zone_update_it_addition(zone_update_it_t *it)
 {
-	return it->what == UPDATE_IT_ADDITIONS;
+	return it->what == UPDATE_IT_ADDITIONS || it->what == UPDATE_IT_NEWZONE;
 }
 
 /*!

@@ -1480,7 +1480,18 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 	it->what = (what & 0xf);
 	it->update = update;
 
-	if (update->flags & UPDATE_NO_CHSET) {
+	if (it->what == UPDATE_IT_NEWZONE) {
+		it->diff.apex = update->new_cont->apex;
+		it->ret = zone_tree_it_double_begin(update->new_cont->nodes, update->new_cont->nsec3_nodes, &it->tree_it);
+		if (it->ret == KNOT_EOK) {
+			it->ret = rrset_foreach(update->new_cont->apex, false, true, 0, KNOT_RRTYPE_SOA, &it->buf, &it->cur_rr);
+		}
+		if (it->ret == KNOT_EOK && knot_rrset_empty(&it->cur_rr)) {
+			zone_update_it_find_nonempty(it);
+		} else {
+			it->have_soa_first = true;
+		}
+	} else if (update->flags & UPDATE_NO_CHSET) {
 		get_zone_diff(&it->diff, update);
 		if (it->what != UPDATE_IT_ADDITIONS) {
 			zone_diff_reverse(&it->diff);
