@@ -1499,13 +1499,13 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 		knot_rrset_t *soa = (it->what == UPDATE_IT_ADDITIONS) ? update->change.soa_to : update->change.soa_from;
 		zone_contents_t *c = (it->what == UPDATE_IT_ADDITIONS) ? update->change.add : update->change.remove;
 		it->ret = zone_tree_it_double_begin(c->nodes, c->nsec3_nodes, &it->tree_it);
+		it->diff.apex = c->apex; // must precede find_nonempty, which may already switch to additions
 		if (soa == NULL || update->change.soa_to == NULL) {
 			zone_update_it_find_nonempty(it);
 		} else {
 			it->cur_rr = *soa;
 			it->have_soa_first = true;
 		}
-		it->diff.apex = c->apex;
 	} else if (it->what != UPDATE_IT_REMOVALS) {
 		it->what = UPDATE_IT_ADDITIONS;
 		knot_rrset_t soa = node_rrset(update->new_cont->apex, KNOT_RRTYPE_SOA);
