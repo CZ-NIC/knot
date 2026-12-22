@@ -192,7 +192,7 @@ bool quic_conn_timeout(knot_quic_conn_t *conn, uint64_t *now)
 _public_
 int64_t knot_quic_conn_next_timeout(knot_quic_conn_t *conn)
 {
-	return (((int64_t)quic_conn_get_timeout(conn) - (int64_t)get_timestamp()) / 1000000L);
+	return (((int64_t)quic_conn_get_timeout(conn) - (int64_t)get_timestamp() + 999999L) / 1000000L);
 }
 
 _public_
