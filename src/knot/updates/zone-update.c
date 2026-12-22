@@ -1035,10 +1035,13 @@ static int dump_changeset_part(zone_update_t *up, bool additions,
 	knot_dump_style_t style = KNOT_DUMP_STYLE_DEFAULT;
 	style.now = knot_time();
 
-	int ret;
-	if (fprintf(f, ";; %s records\n", additions ? "Added" : "Removed") > 0) {
+	int ret = KNOT_EOK, what = additions ? UPDATE_IT_ADDITIONS : UPDATE_IT_REMOVALS;
+	if (up->flags & UPDATE_FULL) {
+		what = additions ? UPDATE_IT_NEWZONE : -1;
+	}
+	if (fprintf(f, ";; %s records\n", additions ? "Added" : "Removed") > 0 && what >= 0) {
 		zone_update_it_t it = { 0 };
-		ret = zone_update_it_begin(&it, up, additions);
+		ret = zone_update_it_begin(&it, up, what);
 		while (ret >= 0 && !zone_update_it_finished(&it)) {
 			const knot_rrset_t *rr = zone_update_it_val(&it);
 			ret = knot_rrset_txt_dump(rr, &buf, &buflen, &style);
@@ -1048,7 +1051,7 @@ static int dump_changeset_part(zone_update_t *up, bool additions,
 			zone_update_it_next(&it);
 		}
 		ret = zone_update_it_free(&it, MIN(ret, KNOT_EOK));
-	} else {
+	} else if (what >= 0) {
 		ret = knot_map_errno();
 	}
 	if (fclose(f) == -1 && ret == KNOT_EOK) {
@@ -1480,7 +1483,18 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 	it->what = (what & 0xf);
 	it->update = update;
 
-	if (update->flags & UPDATE_NO_CHSET) {
+	if (it->what == UPDATE_IT_NEWZONE) {
+		it->diff.apex = update->new_cont->apex;
+		it->ret = zone_tree_it_double_begin(update->new_cont->nodes, update->new_cont->nsec3_nodes, &it->tree_it);
+		if (it->ret == KNOT_EOK) {
+			it->ret = rrset_foreach(update->new_cont->apex, false, true, 0, KNOT_RRTYPE_SOA, &it->buf, &it->cur_rr);
+		}
+		if (it->ret == KNOT_EOK && knot_rrset_empty(&it->cur_rr)) {
+			it_find_nonempty(it);
+		} else {
+			it->have_soa_first = true;
+		}
+	} else if (update->flags & UPDATE_NO_CHSET) {
 		get_zone_diff(&it->diff, update);
 		if (it->what != UPDATE_IT_ADDITIONS) {
 			zone_diff_reverse(&it->diff);
@@ -1510,19 +1524,8 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 			it->cur_rr = *soa;
 			it->have_soa_first = true;
 		}
-	} else if (it->what != UPDATE_IT_REMOVALS) {
-		it->what = UPDATE_IT_ADDITIONS;
-		knot_rrset_t soa = node_rrset(update->new_cont->apex, KNOT_RRTYPE_SOA);
-		it->ret = zone_tree_it_double_begin(update->new_cont->nodes, update->new_cont->nsec3_nodes, &it->tree_it);
-		if (knot_rrset_empty(&soa)) {
-			zone_update_it_find_nonempty(it);
-		} else {
-			it->cur_rr = soa;
-			it->have_soa_first = true;
-		}
-		it->diff.apex = update->new_cont->apex;
 	} else {
-		return KNOT_EOK;
+		return KNOT_ENOTSUP; // FULL update can only be iterated with UPDATE_IT_NEWZONE
 	}
 
 	return it->ret;
