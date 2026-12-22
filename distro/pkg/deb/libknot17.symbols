@@ -240,6 +240,7 @@ libknot.so.17 libknot17 #MINVER#
  knot_quic_stream_get_process@Base 3.6.0
  knot_quic_table_free@Base 3.6.0
  knot_quic_table_new@Base 3.6.0
+ knot_quic_table_next_time@Base 3.6.4
  knot_quic_table_rem@Base 3.6.0
  knot_quic_table_sweep@Base 3.6.0
  knot_rcode_names@Base 3.6.0
