@@ -659,8 +659,8 @@ static void ns_cleanup(nstack_t *ns)
 /*! \brief Allocate more space for the stack. */
 static int ns_longer_alloc(nstack_t *ns)
 {
-	ns->alen *= 2;
-	size_t new_size = ns->alen * sizeof(node_t *);
+	const uint32_t new_alen = ns->alen * 2;
+	const size_t new_size = new_alen * sizeof(node_t *);
 	node_t **st;
 	if (ns->stack == ns->stack_init) {
 		st = malloc(new_size);
@@ -672,6 +672,7 @@ static int ns_longer_alloc(nstack_t *ns)
 	if (st == NULL)
 		return KNOT_ENOMEM;
 	ns->stack = st;
+	ns->alen = new_alen;
 	return KNOT_EOK;
 }
 
