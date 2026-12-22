@@ -1549,12 +1549,11 @@ void zone_update_it_next(zone_update_it_t *it)
 
 int zone_update_it_free(zone_update_it_t *it, int combine_ret)
 {
-	if (it == NULL || it->tree_it.it == NULL) {
+	if (it == NULL) {
 		return combine_ret;
 	}
 	knot_rdataset_clear(&it->buf, NULL);
-	zone_tree_it_free(&it->tree_it);
-	memset(&it->tree_it, 0, sizeof(it->tree_it));
+	zone_tree_it_free(&it->tree_it); // also zeroes the structure
 	return combine_ret == KNOT_EOK ? it->ret : combine_ret;
 }
 
