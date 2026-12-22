@@ -22,25 +22,28 @@ t.link(zones, master, slave)
 master.disable_notify = True
 slave.conf_zone(zones).refresh_jitter = 12
 
-def wait_for_any(server, zns, rrtype, callback, arg):
+# The jitter is derived from the (random) zone name, so the distribution of the
+# events within the jitter interval varies. Don't rely on exact timing.
+THRESHOLD = len(zones) * 10 / 100
+
+def get_serials(server, zns):
+    return {z.name: server.dig(z.name, "SOA").soa_serial() for z in zns}
+
+def wait_for_some(server, zns, new_serial):
     for i in range(100):
         t.sleep(0.3)
-        for z in zns:
-            resp = server.dig(z.name, rrtype)
-            if callback(resp, arg):
-                return
-
-def has_serial(response, serial):
-    return response.soa_serial() == serial
+        serials = get_serials(server, zns)
+        if list(serials.values()).count(new_serial) > THRESHOLD:
+            return
 
 def check_jitter(server, zns, old_serial, msg):
     new_serial = old_serial + 1
-    threshold = len(zns) * 20 / 100
-    serials = server.zones_wait(zns)
-    counts = dict(Counter(serials.values()))
-    detail_log(str(counts))
-    isset(counts[old_serial] > threshold, "%s: some old serials" % msg)
-    isset(counts[new_serial] > threshold, "%s: some new serials" % msg)
+    wait_for_some(server, zns, new_serial)
+    t.sleep(1) # Without jitter, all the zones would be updated by now.
+    counts = Counter(server.zones_wait(zns).values())
+    detail_log(str(dict(counts)))
+    isset(counts[old_serial] > THRESHOLD, "%s: some old serials" % msg)
+    isset(counts[new_serial] > THRESHOLD, "%s: some new serials" % msg)
     compare(counts[old_serial] + counts[new_serial], len(zns), "%s: no other serials" % msg)
 
 t.start()
@@ -48,8 +51,6 @@ t.start()
 slave.zones_wait(zones)
 for z in zones:
     master.random_ddns(z, allow_empty=False)
-wait_for_any(slave, zones, "SOA", has_serial, 2)
-t.sleep(4)
 check_jitter(slave, zones, 1, "SOA timer")
 
 t.stop()
