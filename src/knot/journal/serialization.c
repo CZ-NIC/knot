@@ -356,7 +356,10 @@ size_t zone_diff_serialized_size(zone_diff_t diff)
 			res += node_diff_size(zone_tree_it_val(&it));
 			zone_tree_it_next(&it);
 		}
-		zone_tree_it_free(&it);
+		ret = zone_tree_it_free(&it);
+		if (ret != KNOT_EOK) {
+			return 0;
+		}
 	}
 	return res;
 }

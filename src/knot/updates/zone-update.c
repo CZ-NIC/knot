@@ -1369,8 +1369,8 @@ static int trees_foreach(zone_tree_t *nodes, zone_tree_t *nsec3_nodes, bool subt
 		}
 		zone_tree_it_next(&it);
 	}
-	zone_tree_it_free(&it);
-	return ret;
+	int itret = zone_tree_it_free(&it);
+	return (ret == KNOT_EOK ? itret : ret);
 }
 
 int zone_update_foreach(zone_update_t *update, bool additions, rrset_cb_t cb, void *ctx)

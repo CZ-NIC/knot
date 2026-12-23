@@ -987,7 +987,8 @@ int knot_zone_sign_nsecs_in_changeset(const zone_keyset_t *zone_keys,
 
 		zone_tree_it_next(&it);
 	}
-	zone_tree_it_free(&it);
+	int itret = zone_tree_it_free(&it);
+	ret = (ret == KNOT_EOK ? itret : ret);
 	zone_sign_ctx_free(sign_ctx);
 
 	return ret;

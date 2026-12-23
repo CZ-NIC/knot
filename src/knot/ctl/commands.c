@@ -1373,7 +1373,8 @@ static int zone_flag_txn_get(zone_t *zone, ctl_args_t *args, const char *flag)
 			ret = send_node(zone_tree_it_val(&it), ctx);
 			zone_tree_it_next(&it);
 		}
-		zone_tree_it_free(&it);
+		int itret = zone_tree_it_free(&it);
+		ret = (ret == KNOT_EOK ? itret : ret);
 	}
 
 	return ret;

@@ -379,6 +379,9 @@ int zone_tree_it_double_begin(zone_tree_t *first, zone_tree_t *second, zone_tree
 		if (trie_it_finished(it->it) && second != NULL) { // first tree is empty
 			trie_it_free(it->it);
 			it->it = trie_it_begin(second->trie);
+			if (it->it == NULL) {
+				return KNOT_ENOMEM;
+			}
 			it->tree = second;
 			it->next_tree = NULL;
 		} else {
@@ -398,7 +401,8 @@ static bool sub_done(zone_tree_it_t *it)
 
 bool zone_tree_it_finished(zone_tree_it_t *it)
 {
-	return it->it == NULL || it->tree == NULL || trie_it_finished(it->it) || sub_done(it);
+	return it->ret != KNOT_EOK || it->it == NULL || it->tree == NULL ||
+	       trie_it_finished(it->it) || sub_done(it);
 }
 
 zone_node_t *zone_tree_it_val(zone_tree_it_t *it)
@@ -408,29 +412,29 @@ zone_node_t *zone_tree_it_val(zone_tree_it_t *it)
 	return node;
 }
 
-void zone_tree_it_del(zone_tree_it_t *it)
-{
-	trie_it_del(it->it);
-}
-
 void zone_tree_it_next(zone_tree_it_t *it)
 {
 	trie_it_next(it->it);
-	if (it->next_tree != NULL && trie_it_finished(it->it)) {
+	if (it->next_tree != NULL && it->ret == KNOT_EOK && trie_it_finished(it->it)) {
 		trie_it_free(it->it);
 		it->tree = it->next_tree;
 		it->binode_second = ((it->tree->flags & ZONE_TREE_BINO_SECOND) ? 1 : 0);
 		it->next_tree = NULL;
 		it->it = trie_it_begin(it->tree->trie);
+		if (it->it == NULL) {
+			it->ret = KNOT_ENOMEM;
+		}
 		assert(it->sub_root == NULL);
 	}
 }
 
-void zone_tree_it_free(zone_tree_it_t *it)
+int zone_tree_it_free(zone_tree_it_t *it)
 {
+	int ret = it->ret;
 	trie_it_free(it->it);
 	knot_dname_free(it->sub_root, NULL);
 	memset(it, 0, sizeof(*it));
+	return ret;
 }
 
 int zone_tree_delsafe_it_begin(zone_tree_t *tree, zone_tree_delsafe_it_t *it, bool include_deleted)

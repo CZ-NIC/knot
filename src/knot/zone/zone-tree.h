@@ -42,6 +42,7 @@ typedef struct {
 	zone_tree_t *tree;
 	trie_it_t *it;
 	int binode_second;
+	int ret;
 
 	zone_tree_t *next_tree;
 	knot_dname_t *sub_root;
@@ -300,21 +301,16 @@ bool zone_tree_it_finished(zone_tree_it_t *it);
 zone_node_t *zone_tree_it_val(zone_tree_it_t *it);
 
 /*!
- * \brief Remove from zone tree the node that iteration is pointing at.
- *
- * \note This doesn't free the node.
- */
-void zone_tree_it_del(zone_tree_it_t *it);
-
-/*!
  * \brief Move the iteration to next node.
  */
 void zone_tree_it_next(zone_tree_it_t *it);
 
 /*!
  * \brief Free zone iteration context.
+ *
+ * \return Possibly KNOT_ENOMEM **only** in the case of zone_tree_it_double.
  */
-void zone_tree_it_free(zone_tree_it_t *it);
+int zone_tree_it_free(zone_tree_it_t *it);
 
 /*!
  * \brief Zone tree iteration allowing tree changes.

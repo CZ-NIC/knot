@@ -87,7 +87,10 @@ static uint32_t re_measure_max_ttl(zone_contents_t *zone, uint32_t limit)
 	while (!zone_tree_it_finished(&it) && knot_measure_node(zone_tree_it_val(&it), &m)) {
 		zone_tree_it_next(&it);
 	}
-	zone_tree_it_free(&it);
+	ret = zone_tree_it_free(&it);
+	if (ret != KNOT_EOK) {
+		return limit;
+	}
 
 	return m.max_ttl;
 }
