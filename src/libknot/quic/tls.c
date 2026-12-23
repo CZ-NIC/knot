@@ -91,7 +91,9 @@ _public_
 void knot_tls_conn_del(knot_tls_conn_t *conn)
 {
 	if (conn != NULL && conn->fd_clones_count-- < 1) {
-		(void)gnutls_bye(conn->session, GNUTLS_SHUT_WR);
+		if (!(conn->flags & KNOT_TLS_CONN_FATAL_ALERT)) {
+			(void)gnutls_bye(conn->session, GNUTLS_SHUT_WR);
+		}
 		gnutls_deinit(conn->session);
 		free(conn);
 	}
@@ -189,6 +191,11 @@ int knot_tls_handshake(knot_tls_conn_t *conn, bool oneshot)
 		if (gnutls_error_is_fatal(ret) == 0) {
 			return KNOT_NET_EAGAIN;
 		} else {
+			// RFC 8446 6.2: the fatal alert that says why, as ngtcp2 sends
+			// it over QUIC (e.g. handshake_failure when no group or cipher
+			// suite is shared, which 4.1.1 requires), not a close_notify.
+			(void)gnutls_alert_send_appropriate(conn->session, ret);
+			conn->flags |= KNOT_TLS_CONN_FATAL_ALERT;
 			return KNOT_NET_EHSHAKE;
 		}
 	}

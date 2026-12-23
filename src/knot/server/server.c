@@ -377,7 +377,7 @@ static iface_t *server_init_iface(struct sockaddr_storage *addr, bool tls,
 	int udp_socket_count = 1;
 	int udp_bind_flags = 0;
 	int tcp_socket_count = tcp_thread_count > 0 ? 1 : 0;
-	int tcp_bind_flags = 0;
+	int tcp_bind_flags = NET_BIND_NODELAY;
 
 #ifdef ENABLE_REUSEPORT
 	if (addr->ss_family != AF_UNIX) {

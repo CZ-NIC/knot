@@ -156,6 +156,15 @@ void knot_quic_table_sweep(knot_quic_table_t *table, struct knot_quic_reply *swe
                            struct knot_sweep_stats *stats);
 
 /*!
+ * \brief How many millis pass before a QUIC conn needs attention.
+ *
+ * \param table      QUIC table with conections.
+ *
+ * \return Milliseconds since now, possibly negative.
+ */
+int64_t knot_quic_table_next_time(knot_quic_table_t *table);
+
+/*!
  * \brief Add new connection/CID link to table.
  *
  * \param conn    QUIC connection linked.

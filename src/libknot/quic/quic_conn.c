@@ -170,6 +170,21 @@ void knot_quic_table_sweep(knot_quic_table_t *table, struct knot_quic_reply *swe
 	}
 }
 
+_public_
+int64_t knot_quic_table_next_time(knot_quic_table_t *table)
+{
+	if (table == NULL || EMPTY_HEAP(table->expiry_heap)) {
+		return INT64_MAX;
+	}
+
+	knot_quic_conn_t *c = *(knot_quic_conn_t **)HHEAD(table->expiry_heap);
+	if (c->flags & KNOT_QUIC_CONN_BLOCKED) {
+		return INT64_MAX;
+	}
+
+	return knot_quic_conn_next_timeout(c);
+}
+
 static uint64_t cid2hash(const ngtcp2_cid *cid, knot_quic_table_t *table)
 {
 	SIPHASH_CTX ctx;

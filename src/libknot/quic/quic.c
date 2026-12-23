@@ -192,7 +192,7 @@ bool quic_conn_timeout(knot_quic_conn_t *conn, uint64_t *now)
 _public_
 int64_t knot_quic_conn_next_timeout(knot_quic_conn_t *conn)
 {
-	return (((int64_t)quic_conn_get_timeout(conn) - (int64_t)get_timestamp()) / 1000000L);
+	return (((int64_t)quic_conn_get_timeout(conn) - (int64_t)get_timestamp() + 999999L) / 1000000L);
 }
 
 _public_
@@ -406,6 +406,23 @@ static int recv_stream_rst(ngtcp2_conn *conn, int64_t stream_id, uint64_t final_
                            uint64_t app_error_code, void *user_data, void *stream_user_data)
 {
 	(void)final_size;
+	knot_quic_conn_t *ctx = (knot_quic_conn_t *)user_data;
+
+	// RFC 9250 4.3.1: a client resetting its stream abandons the transaction,
+	// and the server MUST say so with a RESET_STREAM of its own, unless it has
+	// already sent its whole answer and the FIN (once that is acknowledged,
+	// ngtcp2 sends no reset either). The stream's state, and an answer still
+	// queued on it, go in stream_closed(): the transaction is not continued.
+	if (ngtcp2_conn_is_server(conn)) {
+		knot_quic_stream_t *s = knot_quic_conn_get_stream(ctx, stream_id, false);
+		list_t *obs = (s != NULL) ? (list_t *)&s->outbufs : NULL;
+		bool answered = (obs != NULL && !EMPTY_LIST(*obs) && s->unsent_obuf == NULL);
+		if (!answered && ngtcp2_conn_shutdown_stream_write(conn, 0, stream_id,
+		                         KNOT_QUIC_ERR_REQUEST_CANCELLED) != 0) {
+			return NGTCP2_ERR_CALLBACK_FAILURE;
+		}
+	}
+
 	return stream_closed(conn, NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET,
 	                     stream_id, app_error_code, user_data, stream_user_data);
 }
@@ -1047,12 +1064,14 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 	int ret = 1;
 	for (int64_t si = 0; si < conn->streams_count && sent_msgs < max_msgs; /* NO INCREMENT */) {
 		int64_t stream_id = 4 * (conn->streams_first + si);
+		_unused_ int64_t streams_first_orig = conn->streams_first;
 
 		ngtcp2_ssize sent = 0;
 		size_t uf = conn->streams[si].unsent_offset;
 		knot_quic_obuf_t *uo = conn->streams[si].unsent_obuf;
 		if (uo == NULL) {
 			si++;
+			stream_msgs = 0;
 			continue;
 		}
 
@@ -1070,7 +1089,11 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 			// stream's answer, until the client gave the connection up.
 			knot_quic_conn_stream_free(conn, stream_id);
 			ret = 1;
-			si++;
+			assert((si == 0) == (streams_first_orig < conn->streams_first));
+			if (si > 0) { // otherwise conn->streams_first incremented inside knot_quic_conn_stream_free, leading to jump to the next stream without si++
+				si++;
+			}
+			stream_msgs = 0;
 			continue;
 		}
 		if (ret < 0) {
@@ -1086,7 +1109,8 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 			knot_quic_stream_mark_sent(conn, stream_id, sent);
 		}
 
-		if (stream_msgs >= max_msgs / conn->streams_count) {
+		int64_t streams_left = conn->streams_count - si - 1, msgs_left = max_msgs - sent_msgs;
+		if (streams_left > 0 && stream_msgs >= MAX(1, msgs_left / streams_left)) {
 			stream_msgs = 0;
 			si++; // if this stream is sending too much, give chance to other streams
 		}
@@ -1096,6 +1120,7 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 		ngtcp2_ssize unused = 0;
 		ret = send_stream(quic_table, reply, conn, -1, NULL, 0, false, &unused);
 	}
+	quic_conn_mark_used(conn, quic_table);
 
 	return ret;
 }

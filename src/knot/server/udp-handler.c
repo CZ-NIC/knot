@@ -609,9 +609,14 @@ int udp_master(dthread_t *thread)
 			break;
 		}
 
-		/* Wait for events. */
+		/* Wait for events or QUIC maintenance. */
+		int timeout = 1000;
+#ifdef ENABLE_QUIC
+		int64_t timeout_quic = MAX(knot_quic_table_next_time(udp.quic_table), 1); // At least 1 ms, so no busy loop
+		timeout = MIN((int64_t)timeout, timeout_quic);
+#endif // ENABLE_QUIC
 		fdset_it_t it;
-		(void)fdset_poll(&fds, &it, 0, 1000);
+		(void)fdset_poll(&fds, &it, 0, timeout);
 
 		/* Process the events. */
 		for (; !fdset_it_is_done(&it); fdset_it_next(&it)) {
