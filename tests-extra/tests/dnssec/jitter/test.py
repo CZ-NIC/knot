@@ -6,12 +6,14 @@ DNSSEC jitter.
 
 from dnstest.utils import *
 from dnstest.test import Test
-from collections import Counter
+import time
 
 t = Test()
 
+JITTER = 12
+
 master = t.server("knot")
-zones = t.zone_rnd(16, records=1, ttl=8, dnssec=False)
+zones = t.zone_rnd(40, records=1, ttl=8, dnssec=False)
 for z in zones:
     z.update_soa(serial=1, refresh=600, retry=100, expire=3600)
 t.link(zones, master)
@@ -23,17 +25,9 @@ master.dnssec(zones).propagation_delay = 3
 master.dnssec(zones).rrsig_lifetime = 30
 master.dnssec(zones).rrsig_refresh = 5
 master.dnssec(zones).rrsig_pre_refresh = 1
-master.dnssec(zones).dnssec_jitter = 12
+master.dnssec(zones).dnssec_jitter = JITTER
 master.dnssec(zones).zone_max_ttl = 1
 master.dnssec(zones).dnskey_ttl = 1
-
-def wait_for_any(server, zns, rrtype, callback, arg):
-    for i in range(100):
-        t.sleep(0.3)
-        for z in zns:
-            resp = server.dig(z.name, rrtype)
-            if callback(resp, arg):
-                return
 
 def has_serial(response, serial):
     return response.soa_serial() == serial
@@ -41,33 +35,37 @@ def has_serial(response, serial):
 def has_dnskeys(response, dnskeys):
     return response.count("DNSKEY") == dnskeys
 
-def get_dnskeys(server, zns):
-    x = dict()
-    for z in zones:
-        resp = server.dig(z.name, "DNSKEY")
-        x[z.name] = resp.count("DNSKEY")
-    return x
+def check_jitter(server, zns, rrtype, callback, arg, msg):
+    waiting = list(zns)
+    times = list()
+    for i in range(300):
+        for z in list(waiting):
+            resp = server.dig(z.name, rrtype)
+            if callback(resp, arg):
+                waiting.remove(z)
+                times.append(time.time())
+        if not waiting:
+            break
+        t.sleep(0.1)
 
-def check_jitter(dictval, zns, old_val, new_val, msg):
-    threshold = len(zns) * 20 / 100
-    counts = dict(Counter(dictval.values()))
-    detail_log(str(counts))
-    isset(counts[old_val] > threshold, "%s: some old" % msg)
-    isset(counts[new_val] > threshold, "%s: some new" % msg)
-    compare(counts[old_val] + counts[new_val], len(zns), "%s: no other values" % msg)
+    compare(len(waiting), 0, "%s: all zones updated" % msg)
+    if waiting:
+        return
+
+    half = times[len(zns) // 2 - 1]
+    first_half = half - times[0]
+    second_half = times[-1] - half
+    detail_log("first half %.1f s, second half %.1f s" % (first_half, second_half))
+    # The events are planned in whole seconds, so 0.5 means at least one second apart.
+    isset(first_half > 0.5, "%s: first half spread" % msg)
+    isset(second_half > 0.5, "%s: second half spread" % msg)
+    isset(first_half + second_half > JITTER / 2, "%s: total spread" % msg)
 
 t.start()
 master.zones_wait(zones)
 
-wait_for_any(master, zones, "SOA", has_serial, 3)
-t.sleep(6)
-serials = master.zones_wait(zones)
-check_jitter(serials, zones, 2, 3, "RRSIG refresh")
-
-wait_for_any(master, zones, "DNSKEY", has_dnskeys, 3)
-t.sleep(6)
-dnskeys = get_dnskeys(master, zones)
-check_jitter(dnskeys, zones, 2, 3, "ZSK lifetime")
+check_jitter(master, zones, "SOA", has_serial, 3, "RRSIG refresh")
+check_jitter(master, zones, "DNSKEY", has_dnskeys, 3, "ZSK lifetime")
 
 master.dnssec(zones).rrsig_pre_refresh = 13
 master.gen_confile()
