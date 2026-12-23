@@ -582,6 +582,8 @@ int tls_ctx_connect(tls_ctx_t *ctx, int sockfd, struct sockaddr_storage *addr)
 	} while (ret != GNUTLS_E_SUCCESS && gnutls_error_is_fatal(ret) == 0);
 	if (ret != GNUTLS_E_SUCCESS) {
 		WARN("TLS, handshake failed (%s)", gnutls_strerror(ret));
+		// RFC 8446 6.2: the fatal alert that says why (e.g. bad_certificate).
+		(void)gnutls_alert_send_appropriate(ctx->session, ret);
 		tls_ctx_close(ctx);
 		return KNOT_NET_ESOCKET;
 	}
