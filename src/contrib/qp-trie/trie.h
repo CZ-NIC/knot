@@ -65,6 +65,15 @@ size_t trie_weight(const trie_t *tbl);
 /*! \brief Search the trie, returning NULL on failure. */
 trie_val_t* trie_get_try(trie_t *tbl, const trie_key_t *key, uint32_t len);
 
+/*!
+ * \brief Return pointer to the value of the first item, or NULL if the trie is empty.
+ *
+ * \param tbl  Trie.
+ * \param key  (optional) Set to the key stored inside the trie; it must not be modified.
+ * \param len  (optional) Set to the key length.
+ */
+trie_val_t* trie_get_first(trie_t *tbl, const trie_key_t **key, uint32_t *len);
+
 /*! \brief Search the trie including DNS wildcard semantics, returning NULL on failure.
  *
  * \note We assume the key is in knot_dname_lf() format, i.e. labels are ordered
@@ -101,6 +110,24 @@ int trie_apply(trie_t *tbl, int (*f)(trie_val_t *, void *), void *d);
  * If val!=NULL and deletion succeeded, the deleted value is set.
  */
 int trie_del(trie_t *tbl, const trie_key_t *key, uint32_t len, trie_val_t *val);
+
+/*!
+ * \brief Remove the first item, optionally returning its key and/or value.
+ *
+ * \param tbl  Trie.
+ * \param key  (optional) Buffer that the key is copied into.
+ * \param len  In: size of the key buffer; out: length of the key.
+ *             Mandatory if key!=NULL, otherwise optional and output only.
+ * \param val  (optional) Set to the deleted value.
+ *
+ * \retval KNOT_EOK      The item was removed.
+ * \retval KNOT_ENOENT   The trie is empty.
+ * \retval KNOT_EINVAL   The key buffer was passed without len.
+ * \retval KNOT_ENOBUFS  The key buffer is too small; len is set to the needed size.
+ *
+ * Nothing is removed unless KNOT_EOK is returned.
+ */
+int trie_del_first(trie_t *tbl, trie_key_t *key, uint32_t *len, trie_val_t *val);
 
 
 /*! \brief Create a new iterator pointing to the first element (if any).
@@ -151,14 +178,11 @@ void trie_it_next_loop(trie_it_t *it);
 /*! \brief Advance iterator to the previous element, looping to last after first. */
 void trie_it_prev_loop(trie_it_t *it);
 
-/*! \brief Advance iterator to the next element while ignoring the subtree.
- *
- * \note Another formulation: skip keys that are prefixed by the current key.
- * \TODO: name, maybe _unprefixed?  The thing is that in the "subtree" meaning
- * doesn't correspond to how the pointers go in the implementation,
- * but we may not care much for implementation in the API...
+/*!
+ * \brief Advance the iterator to the next element, skipping keys that have
+ * the current key as a prefix.
  */
-void trie_it_next_nosub(trie_it_t *it);
+void trie_it_next_nosuffix(trie_it_t *it);
 
 /*! \brief Advance iterator to the longest prefix of the current key.
  *

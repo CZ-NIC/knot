@@ -14,9 +14,10 @@
 #include "libknot/errcode.h"
 
 typedef unsigned int uint;
+typedef uint bitmap_t; /*!< Bit-maps, using the range of 1<<0 to 1<<16 (inclusive). */
+
 typedef uint64_t trie_index_t; /*!< nibble index into a key */
 typedef uint64_t word; /*!< A type-punned word */
-typedef uint bitmap_t; /*!< Bit-maps, using the range of 1<<0 to 1<<16 (inclusive). */
 
 typedef char static_assert_pointer_fits_in_word
 	[sizeof(word) >= sizeof(uintptr_t) ? 1 : -1];
@@ -134,10 +135,10 @@ typedef char static_assert_bmp_fits
 #define TMASK_LEAF (~(word)(TFLAG_BRANCH | TFLAG_COW))
 
 /*! \brief mask for extracting nibble index */
-#define TMASK_INDEX TMASK(TWIDTH_INDEX,  TSHIFT_INDEX)
+#define TMASK_INDEX TMASK(TWIDTH_INDEX, TSHIFT_INDEX)
 
 /*! \brief mask for extracting bitmap */
-#define TMASK_BMP TMASK(TWIDTH_BMP,  TSHIFT_BMP)
+#define TMASK_BMP TMASK(TWIDTH_BMP, TSHIFT_BMP)
 
 /*! \brief bitmap entry for NOBYTE */
 #define BMP_NOBYTE (BIG1 << TSHIFT_BMP)
@@ -172,7 +173,7 @@ static node_t mkbranch(trie_index_t index, bitmap_t bmp, node_t *twigs)
 /*! \brief Make an empty root node. */
 static node_t empty_root(void)
 {
-	return mkbranch(TMAX_INDEX-1, 0, NULL);
+	return mkbranch(TMAX_INDEX - 1, 0, NULL);
 }
 
 /*! \brief Propagate error codes. */
@@ -190,16 +191,25 @@ static bool isbranch(const node_t *t)
 	return t->i & TFLAG_BRANCH;
 }
 
+/*! \brief Get the key stored in a leaf. */
 static tkey_t *tkey(const node_t *t)
 {
 	assert(!isbranch(t));
 	return (tkey_t *)(uintptr_t)(t->i & TMASK_LEAF);
 }
 
+/*! \brief Get pointer to the value stored in a leaf. */
 static trie_val_t *tvalp(node_t *t)
 {
 	assert(!isbranch(t));
 	return &t->p;
+}
+
+/*! \brief Only keep the lowest bit in the bitmap (least significant -> twigs[0]). */
+static bitmap_t bitmap_lowest_bit(bitmap_t w)
+{
+	assert((w & ~TMASK_BMP) == 0);
+	return (bitmap_t)1 << __builtin_ctz(w);
 }
 
 /*! \brief Given a branch node, return the index of the corresponding nibble in the key. */
@@ -209,6 +219,7 @@ static trie_index_t branch_index(const node_t *t)
 	return (t->i & TMASK_INDEX) >> TSHIFT_INDEX;
 }
 
+/*! \brief Given a branch node, return the bitmap of present children. */
 static bitmap_t branch_bmp(const node_t *t)
 {
 	assert(isbranch(t));
@@ -216,14 +227,14 @@ static bitmap_t branch_bmp(const node_t *t)
 }
 
 /*!
- * \brief Count the number of set bits.
+ * \brief Count the children of a branch node.
  *
  * \TODO This implementation may be relatively slow on some HW.
  */
 static uint branch_weight(const node_t *t)
 {
 	assert(isbranch(t));
-	uint n = __builtin_popcount(t->i & TMASK_BMP);
+	uint n = __builtin_popcount(branch_bmp(t));
 	assert(n > 1 && n <= TWIDTH_BMP);
 	return n;
 }
@@ -233,7 +244,7 @@ static uint twigoff(const node_t *t, bitmap_t bit)
 {
 	assert(isbranch(t));
 	assert(__builtin_popcount(bit) == 1);
-	return __builtin_popcount(t->i & TMASK_BMP & (bit - 1));
+	return __builtin_popcount(branch_bmp(t) & (bit - 1));
 }
 
 /*! \brief Extract a nibble from a key and turn it into a bitmask. */
@@ -247,7 +258,7 @@ static bitmap_t keybit(trie_index_t ni, const trie_key_t *key, uint32_t len)
 	uint8_t ki = (uint8_t)key[bytei];
 	uint nibble = (ni & 1) ? (ki & 0xf) : (ki >> 4);
 
-	// skip one for NOBYTE nibbles after the end of the key
+	// skip one for BMP_NOBYTE nibbles after the end of the key
 	return BIG1 << (nibble + 1 + TSHIFT_BMP);
 }
 
@@ -281,7 +292,7 @@ static node_t* twig(node_t *t, uint i)
 	return twigs(t) + i;
 }
 
-/*! \brief Get twig number of a child node TODO: better description. */
+/*! \brief Get the position of a child node within its parent's twigs array. */
 static uint twig_number(node_t *child, node_t *parent)
 {
 	// twig array index using pointer arithmetic
@@ -292,7 +303,7 @@ static uint twig_number(node_t *child, node_t *parent)
 
 /*! \brief Simple string comparator. */
 static int key_cmp(const trie_key_t *k1, uint32_t k1_len,
-		   const trie_key_t *k2, uint32_t k2_len)
+                   const trie_key_t *k2, uint32_t k2_len)
 {
 	int ret = memcmp(k1, k2, MIN(k1_len, k2_len));
 	if (ret != 0) {
@@ -417,23 +428,81 @@ size_t trie_weight(const trie_t *tbl)
 	return tbl->weight;
 }
 
-trie_val_t* trie_get_try(trie_t *tbl, const trie_key_t *key, uint32_t len)
+struct found {
+	node_t *l;	/**< the found leaf (NULL if not found) */
+	node_t *p;	/**< the leaf's parent (if exists) */
+	bitmap_t b;	/**< bit-mask with a single bit marking l under p */
+};
+
+/** Search trie for an item with the given key (equality only). */
+static struct found find_equal(trie_t *tbl, const trie_key_t *key, uint32_t len)
 {
 	assert(tbl);
+	struct found ret0;
+	memset(&ret0, 0, sizeof(ret0));
 	if (!tbl->weight)
-		return NULL;
+		return ret0;
+	/* Current node and parent while descending (returned values basically). */
 	node_t *t = &tbl->root;
+	node_t *p = NULL;
+	bitmap_t b = 0;
 	while (isbranch(t)) {
 		__builtin_prefetch(twigs(t));
-		bitmap_t b = twigbit(t, key, len);
+		b = twigbit(t, key, len);
 		if (!hastwig(t, b))
-			return NULL;
+			return ret0;
+		p = t;
 		t = twig(t, twigoff(t, b));
 	}
 	tkey_t *lkey = tkey(t);
 	if (key_cmp(key, len, lkey->chars, lkey->len) != 0)
+		return ret0;
+	return (struct found) {
+		.l = t,
+		.p = p,
+		.b = b,
+	};
+}
+
+trie_val_t* trie_get_try(trie_t *tbl, const trie_key_t *key, uint32_t len)
+{
+	struct found found = find_equal(tbl, key, len);
+	return found.l ? tvalp(found.l) : NULL;
+}
+
+/** Find item with the first key (lexicographical order). */
+static struct found find_first(trie_t *tbl)
+{
+	assert(tbl);
+	if (!tbl->weight) {
+		struct found ret0;
+		memset(&ret0, 0, sizeof(ret0));
+		return ret0;
+	}
+	/* Current node and parent while descending (returned values basically). */
+	node_t *t = &tbl->root;
+	node_t *p = NULL;
+	while (isbranch(t)) {
+		p = t;
+		t = twig(p, 0);
+	}
+	return (struct found) {
+		.l = t,
+		.p = p,
+		.b = p ? bitmap_lowest_bit(branch_bmp(p)) : 0,
+	};
+}
+
+trie_val_t* trie_get_first(trie_t *tbl, const trie_key_t **key, uint32_t *len)
+{
+	struct found found = find_first(tbl);
+	if (!found.l)
 		return NULL;
-	return tvalp(t);
+	if (key)
+		*key = tkey(found.l)->chars;
+	if (len)
+		*len = tkey(found.l)->len;
+	return tvalp(found.l);
 }
 
 /* Optimization: the approach isn't ideal, as e.g. walking through the prefix
@@ -468,17 +537,27 @@ trie_val_t* trie_get_try_wildcard(trie_t *tbl, const trie_key_t *key, uint32_t l
 
 	// Construct the key of the wildcard we need and look it up.
 	const int wild_len = i_lmz + 3;
-	uint8_t wild_key[wild_len];
+	trie_key_t wild_key[wild_len];
 	memcpy(wild_key, key, wild_len - 2);
 	wild_key[wild_len - 2] = '*';
 	wild_key[wild_len - 1] = '\0'; // LF is always 0-terminated ATM
 	return trie_get_try(tbl, wild_key, wild_len);
 }
 
-/*! \brief Delete leaf t with parent p; b is the bit for t under p.
- * Optionally return the deleted value via val.  The function can't fail. */
-static void del_found(trie_t *tbl, node_t *t, node_t *p, bitmap_t b, trie_val_t *val)
+/*!
+ * \brief Delete the leaf described by \a found (see struct found).
+ *
+ * Optionally return the deleted value via val.
+ *
+ * \return KNOT_EOK, or KNOT_ENOENT if found.l is NULL.
+ */
+static int del_found(trie_t *tbl, struct found found, trie_val_t *val)
 {
+	node_t *t = found.l;
+	node_t * const p = found.p;
+
+	if (!t)
+		return KNOT_ENOENT;
 	assert(!tkey(t)->cow);
 	mm_free(&tbl->mm, tkey(t));
 	if (val != NULL)
@@ -487,51 +566,56 @@ static void del_found(trie_t *tbl, node_t *t, node_t *p, bitmap_t b, trie_val_t 
 	if (unlikely(!p)) { // whole trie was a single leaf
 		assert(tbl->weight == 0);
 		tbl->root = empty_root();
-		return;
+		return KNOT_EOK;
 	}
 	// remove leaf t as child of p
 	node_t *tp = twigs(p);
 	uint ci = twig_number(t, p);
 	uint cc = branch_weight(p); // child count
+	assert(ci < cc);
 
 	if (cc == 2) {
 		// collapse binary node p: move the other child to the parent
 		*p = tp[1 - ci];
 		mm_free(&tbl->mm, tp);
-		return;
+		return KNOT_EOK;
 	}
 	memmove(tp + ci, tp + ci + 1, sizeof(node_t) * (cc - ci - 1));
-	p->i &= ~b;
+	p->i &= ~found.b;
 	node_t *newt = mm_realloc(&tbl->mm, tp, sizeof(node_t) * (cc - 1),
-				  sizeof(node_t) * cc);
+	                          sizeof(node_t) * cc);
 	if (likely(newt != NULL))
 		p->p = newt;
 	// We can ignore mm_realloc failure because an oversized twig
 	// array is OK - only beware that next time the prev_size
 	// passed to mm_realloc will not be correct; TODO?
+	return KNOT_EOK;
 }
 
 int trie_del(trie_t *tbl, const trie_key_t *key, uint32_t len, trie_val_t *val)
 {
-	assert(tbl);
-	if (!tbl->weight)
+	struct found found = find_equal(tbl, key, len);
+	return del_found(tbl, found, val);
+}
+
+int trie_del_first(trie_t *tbl, trie_key_t *key, uint32_t *len, trie_val_t *val)
+{
+	struct found found = find_first(tbl);
+	if (!found.l)
 		return KNOT_ENOENT;
-	node_t *t = &tbl->root; // current and parent node
-	node_t *p = NULL;
-	bitmap_t b = 0;
-	while (isbranch(t)) {
-		__builtin_prefetch(twigs(t));
-		b = twigbit(t, key, len);
-		if (!hastwig(t, b))
-			return KNOT_ENOENT;
-		p = t;
-		t = twig(t, twigoff(t, b));
+	if (key) {
+		if (!len)
+			return KNOT_EINVAL;
+		if (*len < tkey(found.l)->len) {
+			*len = tkey(found.l)->len; // let the caller know what is needed
+			return KNOT_ENOBUFS;
+		}
+		memcpy(key, tkey(found.l)->chars, tkey(found.l)->len);
 	}
-	tkey_t *lkey = tkey(t);
-	if (key_cmp(key, len, lkey->chars, lkey->len) != 0)
-		return KNOT_ENOENT;
-	del_found(tbl, t, p, b, val);
-	return KNOT_EOK;
+	if (len) { // makes sense even with key == NULL
+		*len = tkey(found.l)->len;
+	}
+	return del_found(tbl, found, val);
 }
 
 /*!
@@ -582,8 +666,8 @@ static void ns_cleanup(nstack_t *ns)
 /*! \brief Allocate more space for the stack. */
 static int ns_longer_alloc(nstack_t *ns)
 {
-	ns->alen *= 2;
-	size_t new_size = ns->alen * sizeof(node_t *);
+	const uint32_t new_alen = ns->alen * 2;
+	const size_t new_size = new_alen * sizeof(node_t *);
 	node_t **st;
 	if (ns->stack == ns->stack_init) {
 		st = malloc(new_size);
@@ -595,6 +679,7 @@ static int ns_longer_alloc(nstack_t *ns)
 	if (st == NULL)
 		return KNOT_ENOMEM;
 	ns->stack = st;
+	ns->alen = new_alen;
 	return KNOT_EOK;
 }
 
@@ -618,8 +703,8 @@ static inline int ns_longer(nstack_t *ns)
  *  branching-point-on-edge or the branching-point itself.
  *
  *  \param idiff  Set the index of first differing nibble, or TMAX_INDEX for an exact match
- *  \param tbit  Set the bit of the closest leaf's nibble at index idiff
- *  \param kbit  Set the bit of the key's nibble at index idiff
+ *  \param tbit   Set the bit of the closest leaf's nibble at index idiff
+ *  \param kbit   Set the bit of the key's nibble at index idiff
  *
  *  \return KNOT_EOK or KNOT_ENOMEM.
  */
@@ -641,21 +726,21 @@ static int ns_find_branch(nstack_t *ns, const trie_key_t *key, uint32_t len,
 		uint i = hastwig(t, b) ? twigoff(t, b) : 0;
 		ns->stack[ns->len++] = twig(t, i);
 	}
-	tkey_t *lkey = tkey(ns->stack[ns->len-1]);
+	tkey_t *lkey = tkey(ns->stack[ns->len - 1]);
 	// Find index of the first char that differs.
 	size_t bytei = 0;
 	uint32_t klen = lkey->len;
-	for (bytei = 0; bytei < MIN(len,klen); bytei++) {
+	for (bytei = 0; bytei < MIN(len, klen); bytei++) {
 		if (key[bytei] != lkey->chars[bytei])
 			break;
 	}
 	// Find which half-byte has matched.
 	trie_index_t index = bytei << 1;
-	if (bytei == len && len == lkey->len) { // found equivalent key
+	if (bytei == len && len == klen) { // found equivalent key
 		index = TMAX_INDEX;
 		goto success;
 	}
-	if (likely(bytei < MIN(len,klen))) {
+	if (likely(bytei < MIN(len, klen))) {
 		uint8_t k2 = (uint8_t)lkey->chars[bytei];
 		uint8_t k1 = (uint8_t)key[bytei];
 		if (((k1 ^ k2) & 0xf0) == 0)
@@ -746,6 +831,7 @@ static int ns_prev_leaf(nstack_t *ns)
 		t = ns->stack[ns->len - 1];
 		node_t *p = ns->stack[ns->len - 2];
 		uint ci = twig_number(t, p);
+		assert(ci < TWIDTH_BMP);
 		if (ci == 0) // we've got to go up again
 			continue;
 		// t isn't the first child -> go down the previous one
@@ -762,18 +848,18 @@ static int ns_prev_leaf(nstack_t *ns)
  *     If false, prefix leaf or anything else under the current node DOES count.
  * \return KNOT_EOK on success, KNOT_ENOENT on not-found, or possibly KNOT_ENOMEM.
  */
-static int ns_next_leaf(nstack_t *ns, const bool skip_pefixed)
+static int ns_next_leaf(nstack_t *ns, const bool skip_prefixed)
 {
 	assert(ns && ns->len > 0);
 
 	node_t *t = ns->stack[ns->len - 1];
-	if (!skip_pefixed && isbranch(t))
+	if (!skip_prefixed && isbranch(t))
 		return ns_first_leaf(ns);
 	for (; ns->len >= 2; --ns->len) {
 		t = ns->stack[ns->len - 1];
 		node_t *p = ns->stack[ns->len - 2];
 		uint ci = twig_number(t, p);
-		if (skip_pefixed && ci == 0 && hastwig(t, BMP_NOBYTE)) {
+		if (skip_prefixed && ci == 0 && hastwig(p, BMP_NOBYTE)) {
 			// Keys in the subtree of p are suffixes of the key of t,
 			// so we've got to go one level higher
 			// (this can't happen more than once)
@@ -907,7 +993,7 @@ static int cow_pushdown(trie_cow_t *cow, nstack_t *ns);
 
 /*! \brief implementation of trie_get_ins() and trie_get_cow() */
 static trie_val_t* cow_get_ins(trie_cow_t *cow, trie_t *tbl,
-			       const trie_key_t *key, uint32_t len)
+                               const trie_key_t *key, uint32_t len)
 {
 	assert(tbl);
 	// First leaf in an empty tbl?
@@ -1131,23 +1217,22 @@ void trie_it_del(trie_it_t *it)
 	assert(it && it->len);
 	if (it->len == 0)
 		return;
-	node_t *t = it->stack[it->len - 1];
-	assert(!isbranch(t));
-	bitmap_t b; // del_found() needs to know which bit to zero in the bitmap
-	node_t *p;
-	if (it->len == 1) { // deleting the root
-		p = NULL;
-		b = 0; // unused
-	} else {
-		p = it->stack[it->len - 2];
-		assert(isbranch(p));
+	struct found found = {
+		.l = it->stack[it->len - 1],
+		.p = NULL,
+		.b = 0, // del_found() needs to know which bit to zero in the bitmap
+	};
+	assert(!isbranch(found.l));
+	if (it->len > 1) {
+		found.p = it->stack[it->len - 2];
+		assert(isbranch(found.p));
 		size_t len;
 		const trie_key_t *key = trie_it_key(it, &len);
-		b = twigbit(p, key, len);
+		found.b = twigbit(found.p, key, len);
 	}
 	// We could trie_it_{next,prev,...}(it) now, in case we wanted that semantics.
 	it->len = 0;
-	del_found(ns_gettrie(it), t, p, b, NULL);
+	(void)del_found(ns_gettrie(it), found, NULL);
 }
 
 
@@ -1378,9 +1463,13 @@ int trie_del_cow(trie_cow_t *cow, const trie_key_t *key, uint32_t len, trie_val_
 	if (idiff != TMAX_INDEX)
 		return KNOT_ENOENT;
 	ERR_RETURN(cow_pushdown(cow, ns));
-	node_t *t = ns->stack[ns->len - 1];
 	node_t *p = ns->len >= 2 ? ns->stack[ns->len - 2] : NULL;
-	del_found(tbl, t, p, p ? twigbit(p, key, len) : 0, val);
+	struct found found = {
+		.l = ns->stack[ns->len - 1],
+		.p = p,
+		.b = p ? twigbit(p, key, len) : 0
+	};
+	(void)del_found(tbl, found, val);
 	}
 	return KNOT_EOK;
 }
