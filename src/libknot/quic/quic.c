@@ -1120,6 +1120,7 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 		ngtcp2_ssize unused = 0;
 		ret = send_stream(quic_table, reply, conn, -1, NULL, 0, false, &unused);
 	}
+	quic_conn_mark_used(conn, quic_table);
 
 	return ret;
 }
