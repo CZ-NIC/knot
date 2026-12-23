@@ -1,4 +1,4 @@
-FROM fedora:latest
+FROM fedora:rawhide
 LABEL maintainer="Knot DNS <knot-dns@labs.nic.cz>"
 ENV DEBIAN_FRONTEND=noninteractive
 RUN dnf -y upgrade
