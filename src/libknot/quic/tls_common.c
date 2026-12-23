@@ -50,22 +50,33 @@ const char *knot_tls_priority(bool tls12)
 #define TLS_COMPAT      ""
 #endif
 
-/* With ML-KEM, X25519 is replaced by X25519-MLKEM768 rather than offered
- * alongside it. GnuTLS treats them as overlapping, so the client wouldn't
- * send a separate X25519 key share, and a GnuTLS server without ML-KEM,
- * which selects the group by the supported_groups order regardless of the
- * received key shares, would pick X25519 and send a HelloRetryRequest. */
+/* If X25519-MLKEM768 is available, it's the first (preferred) group and plain
+ * X25519 is the last one. The aim is to avoid HelloRetryRequest, which costs
+ * an extra round trip and disables 0-RTT:
+ *
+ * - Client: X25519 must not precede P-256. GnuTLS sends no key share for X25519
+ *   if it already sends one for X25519-MLKEM768. But a GnuTLS server without
+ *   ML-KEM picks the first group it supports from the client's list, even if
+ *   its key share is missing, and then has to request it. With this order,
+ *   it picks P-256, whose key share is always sent.
+ *
+ * - Server: X25519 must not be omitted. Some clients without ML-KEM send
+ *   a key share for X25519 only, so they would have to retry with P-256.
+ */
 #if HAVE_MLDSA44
-#define GROUP_X25519    "+GROUP-X25519-MLKEM768:"
+#define GROUP_X25519       "+GROUP-X25519-MLKEM768:"
+#define GROUP_X25519_LAST ":+GROUP-X25519"
 #else
-#define GROUP_X25519    "+GROUP-X25519:"
+#define GROUP_X25519       "+GROUP-X25519:"
+#define GROUP_X25519_LAST  ""
 #endif
 
 #define COMMON_PRIORITY "-VERS-ALL:+VERS-TLS1.3:" \
                         TLS_COMPAT \
                         "-GROUP-ALL:" GROUP_X25519 \
                                     "+GROUP-SECP256R1:" /* Mandatory for TLS 1.3. */ \
-                                    "+GROUP-SECP384R1" /* Just in case. */
+                                    "+GROUP-SECP384R1" /* Just in case. */ \
+                                      GROUP_X25519_LAST
 #define TLS12           ":+VERS-TLS1.2"
 
 	return tls12 ? COMMON_PRIORITY TLS12 : COMMON_PRIORITY;
