@@ -36,6 +36,7 @@ t.link(zone, knot)
 # Configure 'synth_record' modules for auto forward/reverse zones
 knot.add_module(zone[FWD],      ModSynthRecord("forward", None,        None, "192.168.0.1"))
 knot.add_module(zone[FWD],      ModSynthRecord("forward", "dynamic-", "900", "[ 192.168.1.0-192.168.1.127, 2620:0:b61::/52 ]"))
+knot.add_module(zone[FWD],      ModSynthRecord("forward", "Dynamic-", "900", "192.168.4.0/24"))
 knot.add_module(zone[REV4],     ModSynthRecord("reverse", "dynamic-", "900", "[ 192.168.3.0/25, 192.168.1.0/25, 192.168.2.0/25 ]", "forward."))
 knot.add_module(zone[REV6],     ModSynthRecord("reverse", "dynamic-", "900", "2620:0000:0b61::-2620:0000:0b61:0fff:ffff:ffff:ffff:ffff", "forward."))
 knot.add_module(zone[REV],      ModSynthRecord("reverse", "",         "900", "::0/0", "forward."))
@@ -109,6 +110,12 @@ for (addr, reverse, forward) in dynamic_map + forward_extra:
     rrtype = "AAAA" if ":" in addr else "A"
     resp = knot.dig(forward, rrtype, dnssec=True)
     resp.check(addr, rcode="NOERROR", flags="QR AA", ttl=900)
+    check_rrsig(resp, 1)
+
+# Check that the prefix is matched case-insensitively
+for prefix in ["Dynamic-", "dynamic-", "DYNAMIC-"]:
+    resp = knot.dig(prefix + "192-168-4-1." + zone[FWD].name, "A", dnssec=True)
+    resp.check("192.168.4.1", rcode="NOERROR", flags="QR AA", ttl=900)
     check_rrsig(resp, 1)
 
 # Check NODATA answer for all records

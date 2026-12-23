@@ -3,6 +3,8 @@
  *  For more information, see <https://www.knot-dns.cz/>
  */
 
+#include <strings.h>
+
 #include "contrib/ctype.h"
 #include "contrib/macros.h"
 #include "contrib/net.h"
@@ -319,7 +321,7 @@ static int forward_addr_parse(knotd_qdata_t *qdata, const synth_template_t *tpl,
 
 	// Check for prefix mismatch.
 	if (label[0] <= tpl->prefix_len ||
-	    memcmp(label + 1, tpl->prefix, tpl->prefix_len) != 0) {
+	    strncasecmp((const char *)label + 1, tpl->prefix, tpl->prefix_len) != 0) {
 		return KNOT_EINVAL;
 	}
 
