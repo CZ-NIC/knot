@@ -6,9 +6,11 @@ AXFR/IXFR jitter.
 
 from dnstest.test import Test
 from dnstest.utils import *
-from collections import Counter
+import time
 
 t = Test()
+
+JITTER = 12
 
 zones = t.zone_rnd(20, records=1, dnssec=False)
 for z in zones:
@@ -20,36 +22,42 @@ slave = t.server("knot")
 t.link(zones, master, slave)
 
 master.disable_notify = True
-slave.conf_zone(zones).refresh_jitter = 12
-
-def wait_for_any(server, zns, rrtype, callback, arg):
-    for i in range(100):
-        t.sleep(0.3)
-        for z in zns:
-            resp = server.dig(z.name, rrtype)
-            if callback(resp, arg):
-                return
+slave.conf_zone(zones).refresh_jitter = JITTER
 
 def has_serial(response, serial):
     return response.soa_serial() == serial
 
-def check_jitter(server, zns, old_serial, msg):
-    new_serial = old_serial + 1
-    threshold = len(zns) * 20 / 100
-    serials = server.zones_wait(zns)
-    counts = dict(Counter(serials.values()))
-    detail_log(str(counts))
-    isset(counts[old_serial] > threshold, "%s: some old serials" % msg)
-    isset(counts[new_serial] > threshold, "%s: some new serials" % msg)
-    compare(counts[old_serial] + counts[new_serial], len(zns), "%s: no other serials" % msg)
+def check_jitter(server, zns, rrtype, callback, arg, msg):
+    waiting = list(zns)
+    times = list()
+    for i in range(300):
+        for z in list(waiting):
+            resp = server.dig(z.name, rrtype)
+            if callback(resp, arg):
+                waiting.remove(z)
+                times.append(time.time())
+        if not waiting:
+            break
+        t.sleep(0.1)
+
+    compare(len(waiting), 0, "%s: all zones updated" % msg)
+    if waiting:
+        return
+
+    half = times[len(zns) // 2 - 1]
+    first_half = half - times[0]
+    second_half = times[-1] - half
+    detail_log("first half %.1f s, second half %.1f s" % (first_half, second_half))
+    # The events are planned in whole seconds, so 0.5 means at least one second apart.
+    isset(first_half > 0.5, "%s: first half spread" % msg)
+    isset(second_half > 0.5, "%s: second half spread" % msg)
+    isset(first_half + second_half > JITTER / 2, "%s: total spread" % msg)
 
 t.start()
 
 slave.zones_wait(zones)
 for z in zones:
     master.random_ddns(z, allow_empty=False)
-wait_for_any(slave, zones, "SOA", has_serial, 2)
-t.sleep(4)
-check_jitter(slave, zones, 1, "SOA timer")
+check_jitter(slave, zones, "SOA", has_serial, 2, "SOA timer")
 
 t.stop()
