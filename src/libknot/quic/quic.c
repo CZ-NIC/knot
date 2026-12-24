@@ -1033,8 +1033,7 @@ static int send_special(knot_quic_table_t *quic_table, knot_quic_reply_t *rpl,
 	return ret;
 }
 
-_public_
-int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
+static int do_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
                    knot_quic_reply_t *reply, unsigned max_msgs,
                    knot_quic_send_flag_t flags)
 {
@@ -1121,6 +1120,25 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
 		ret = send_stream(quic_table, reply, conn, -1, NULL, 0, false, &unused);
 	}
 	quic_conn_mark_used(conn, quic_table);
+
+	return ret;
+}
+
+_public_
+int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
+                   knot_quic_reply_t *reply, unsigned max_msgs,
+                   knot_quic_send_flag_t flags)
+{
+	int sock_fd = conn != NULL ? conn->sock_fd : 0;
+	if (reply != NULL && reply->sock == NULL && sock_fd > 0) {
+		reply->sock = &sock_fd;
+	}
+
+	int ret = do_send(quic_table, conn, reply, max_msgs, flags);
+
+	if (reply != NULL && reply->sock == &sock_fd) {
+		reply->sock = NULL;
+	}
 
 	return ret;
 }
