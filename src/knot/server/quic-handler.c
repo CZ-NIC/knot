@@ -7,6 +7,7 @@
 #define __APPLE_USE_RFC_3542 // IPV6_PKTINFO
 #endif
 
+#include <limits.h>
 #include <netinet/in.h>
 #include <string.h>
 
@@ -90,6 +91,14 @@ void quic_handler(knotd_qdata_params_t *params, knot_layer_t *layer,
 	(void)knot_quic_handle(table, &rpl, idle_close, &conn);
 
 	if (conn != NULL) {
+#if UINT_MAX < UINTPTR_MAX // see equivalent breakdown in quic_conn.h
+		if (conn->sock_fd == 0 && params->socket > 0) {
+#else
+		if (conn->sock_fd == 0 && params->socket > 0 && params->socket < UINT16_MAX) {
+#endif
+			conn->sock_fd = params->socket;
+		}
+
 		handle_quic_streams(conn, params, layer);
 
 		(void)knot_quic_send(table, conn, &rpl, QUIC_MAX_SEND_PER_RECV, 0);
@@ -146,7 +155,11 @@ int uq_alloc_sweep(struct knot_quic_reply *r)
 
 int uq_send_sweep(struct knot_quic_reply *r)
 {
-	int fd = (int)(size_t)r->sock;
+	if (r->sock == NULL) {
+		return KNOT_NET_ESEND;
+	}
+
+	int fd = *(int *)(r->sock);
 
 	cmsg_pktinfo_t cmsg = { 0 };
 	if (r->ip_loc->ss_family == AF_INET6) {
@@ -208,7 +221,7 @@ void quic_sweep_table(knot_quic_table_t *table, knot_sweep_stats_t *stats, int f
 	uint8_t sendbuf[SWEEP_BUF_SIZE];
 	struct iovec r_iov = { .iov_base = sendbuf };
 	knot_quic_reply_t r = {
-		.sock = (void *)(size_t)fd,
+		.sock = NULL,
 		.out_payload = &r_iov,
 		.alloc_reply = uq_alloc_sweep,
 		.send_reply = uq_send_sweep,

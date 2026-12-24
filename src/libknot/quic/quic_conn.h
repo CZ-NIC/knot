@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/uio.h>
@@ -83,8 +84,21 @@ typedef struct knot_quic_conn {
 	knot_quic_stream_t *streams;
 	int16_t streams_count; // number of allocated streams structures
 	int16_t stream_inprocess; // index of first stream that has complete incomming data to be processed (aka inbuf_fin)
+#if UINT_MAX < UINTPTR_MAX // on 64-bit, there was a hole in the struct which we can use for added sock_fd
 	knot_quic_conn_flag_t flags;
 	int qlog_fd;
+	int sock_fd;
+#elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && UINT16_MAX < UINT_MAX // on 32-bit we can employ unused bits of flags instead
+	uint16_t flags;
+	uint16_t sock_fd;
+	int qlog_fd;
+#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ && UINT16_MAX < UINT_MAX
+	uint16_t sock_fd;
+	uint16_t flags;
+	int qlog_fd;
+#else
+#error "Can't compile on this architecture, please move on to master branch"
+#endif
 	int64_t streams_first; // stream_id/4 of first allocated stream
 	size_t ibufs_size;
 	size_t obufs_size;
