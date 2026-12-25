@@ -492,3 +492,30 @@ class ModDnsErr(KnotModule):
 
         return conf
 
+
+class ModDelay(KnotModule):
+    '''Delay module'''
+
+    mod_name = "delay"
+
+    def __init__(self, delay=None, threads=None, all_stages=False):
+        super().__init__()
+        self.delay = delay
+        self.threads = threads
+        self.all_stages = all_stages
+
+    def get_conf(self, conf=None):
+        if not conf:
+            conf = dnstest.config.KnotConf()
+
+        conf.begin(self.conf_name)
+        conf.id_item("id", self.conf_id)
+        if self.delay:
+            conf.item_str("delay", self.delay)
+        if self.threads:
+            conf.item_str("threads", self.threads)
+        if self.all_stages:
+            conf.item_str("all", "on")
+        conf.end()
+
+        return conf
