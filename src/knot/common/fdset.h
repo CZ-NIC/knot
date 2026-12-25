@@ -124,6 +124,8 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 /*!
  * \brief Remove file descriptor from watched set and optionally close it.
  *
+ * \note The descriptor is dropped from the set even if an error is returned.
+ *
  * \param set       Target set.
  * \param idx       Index of the removed fd.
  * \param no_close  Keep the file descriptor open.
