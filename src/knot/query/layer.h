@@ -151,6 +151,6 @@ inline static void knot_layer_produce(knot_layer_t *ctx, knot_pkt_t *pkt)
  */
 inline static void knot_layer_set_async_state(knot_layer_t *ctx, knot_pkt_t *pkt, int state)
 {
-	LAYER_CALL(ctx, set_async_state, pkt, ctx->state);
+	LAYER_CALL(ctx, set_async_state, pkt, state);
 }
 #endif
