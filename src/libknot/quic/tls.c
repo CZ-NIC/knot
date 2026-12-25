@@ -109,9 +109,22 @@ bool knot_tls_session_available(knot_tls_conn_t *conn)
 _public_
 bool knot_tls_pending(knot_tls_conn_t *conn)
 {
-	return conn != NULL && conn->session != NULL &&
-	       !(conn->flags & KNOT_TLS_CONN_BLOCKED) &&
-	       gnutls_record_check_pending(conn->session) > 0;
+	if (conn == NULL || conn->session == NULL ||
+	    (conn->flags & KNOT_TLS_CONN_BLOCKED)) {
+		return false;
+	}
+
+	/* Early data are stored separately. A zero-sized read consumes nothing
+	 * and succeeds only if there are any. */
+	if ((conn->flags & KNOT_TLS_CONN_HANDSHAKE_DONE) &&
+	    !(conn->flags & KNOT_TLS_CONN_EARLY_READDONE)) {
+		uint8_t unused;
+		if (gnutls_record_recv_early_data(conn->session, &unused, 0) == 0) {
+			return true;
+		}
+	}
+
+	return gnutls_record_check_pending(conn->session) > 0;
 }
 
 _public_
