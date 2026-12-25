@@ -19,6 +19,7 @@
 #include <sys/types.h>
 
 #include <libknot/quic/tls_common.h>
+#include "contrib/atomic.h"
 
 struct gnutls_priority_st;
 
@@ -44,7 +45,7 @@ typedef struct knot_tls_conn {
 	struct gnutls_session_int *session;
 	struct knot_tls_ctx *ctx;
 	int fd;
-	unsigned fd_clones_count; // accessed by more threads, use knot_tls_conn_block() and knot_tls_conn_blocked()
+	knot_atomic_size_t fd_clones_count; // accessed by more threads, use knot_tls_conn_block() and knot_tls_conn_blocked()
 	knot_tls_conn_flag_t flags;
 	uint32_t ticket_lifetime;
 } knot_tls_conn_t;
