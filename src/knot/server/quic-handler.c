@@ -7,7 +7,6 @@
 #define __APPLE_USE_RFC_3542 // IPV6_PKTINFO
 #endif
 
-#include <limits.h>
 #include <netinet/in.h>
 #include <string.h>
 
@@ -91,11 +90,7 @@ void quic_handler(knotd_qdata_params_t *params, knot_layer_t *layer,
 	(void)knot_quic_handle(table, &rpl, idle_close, &conn);
 
 	if (conn != NULL) {
-#if UINT_MAX < UINTPTR_MAX // see equivalent breakdown in quic_conn.h
 		if (conn->sock_fd == 0 && params->socket > 0) {
-#else
-		if (conn->sock_fd == 0 && params->socket > 0 && params->socket < UINT16_MAX) {
-#endif
 			conn->sock_fd = params->socket;
 		}
 
