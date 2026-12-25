@@ -386,7 +386,10 @@ void _zone_events_schedule_at(zone_t *zone, ...)
 
 	// reschedule if changed
 	time_t next = get_next_time(events, &next_type);
-	if (old_next != next || user_event(next_type, events)) {
+	if (old_next != next || time_until(next) == 0 || user_event(next_type, events)) {
+		// The timer has whole-second precision relative to when it was set, so it may
+		// fire up to a second after the planned time. If the time has already come,
+		// don't let a just planned event wait for the timer of another one.
 		// The USER flag is set before _zone_events_schedule_at, so old_next already
 		// reflects the pending non-frozen event, therefore it is necessary to reschedule
 		// even if next equals the (changed) old_next.
