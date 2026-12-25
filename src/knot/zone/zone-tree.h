@@ -38,12 +38,12 @@ typedef zone_node_t *(*zone_tree_new_node_cb_t)(const knot_dname_t *dname, void 
 /*!
  * \brief Zone tree iteration context.
  */
-typedef struct {
+typedef struct zone_tree_it {
 	zone_tree_t *tree;
 	trie_it_t *it;
 	int binode_second;
 
-	zone_tree_t *next_tree;
+	struct zone_tree_it *next_it;
 	knot_dname_t *sub_root;
 } zone_tree_it_t;
 
