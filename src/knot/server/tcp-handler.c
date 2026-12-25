@@ -49,8 +49,8 @@ typedef struct {
 	int idle_timeout;                /*!< [s] TCP idle timeout configuration. */
 	int io_timeout;                  /*!< [ms] TCP send/recv timeout configuration. */
 	struct knot_tls_ctx *tls_ctx;    /*!< DoT answering context. */
-	list_t tls_pending;              /*!< List of bearers with pending incoming TLS data. */
-	size_t tls_pending_count;        /*!< Number of TLS conns with pending data. */
+	list_t tls_pending;              /*!< List of bearers with pending incoming TLS data or blocked by DDNS. */
+	size_t tls_pending_count;        /*!< Number of TLS conns in the pending list. */
 } tcp_context_t;
 
 typedef struct {
@@ -60,6 +60,7 @@ typedef struct {
 } tls_bearer_t;
 
 #define TCP_SWEEP_INTERVAL 2 /*!< [secs] granularity of connection sweeping. */
+#define TLS_BLOCKED_INTERVAL 10 /*!< [msecs] granularity of checking blocked connections. */
 
 static void update_sweep_timer(struct timespec *timer)
 {
@@ -106,10 +107,22 @@ static void free_tls_ctx(fdset_t *set, int idx, tcp_context_t *tcp)
 	*bearer = NULL;
 }
 
+/*! \brief Check for a TLS connection with DDNS in progress, which can't be read or closed. */
+static bool tls_is_blocked(fdset_t *set, int idx)
+{
+	tls_bearer_t *bearer = *tls_bearer(set, idx);
+	return bearer != NULL && knot_tls_conn_blocked(bearer->tls);
+}
+
 static fdset_sweep_state_t tcp_sweep(fdset_t *set, int idx, void *tcp)
 {
 	const int fd = fdset_get_fd(set, idx);
 	assert(set && fd >= 0);
+
+	if (tls_is_blocked(set, idx)) {
+		(void)fdset_set_watchdog(set, idx, ((tcp_context_t *)tcp)->idle_timeout);
+		return FDSET_KEEP;
+	}
 
 	stats_server_increment(stats_server_tcp_idle_timeout);
 
@@ -398,11 +411,16 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 	/* Unlikely: process events on TLS pending data. */
 	tls_bearer_t *pend, *nxt;
 	WALK_LIST_DELSAFE(pend, nxt, tcp->tls_pending) {
+		if (knot_tls_conn_blocked(pend->tls)) {
+			poll_timeout = MIN(poll_timeout, TLS_BLOCKED_INTERVAL);
+			continue;
+		}
 		int fd = pend->tls->fd;
-		if (tcp_event_serve_fd(tcp, fd, &pend, pend->iface) != KNOT_EOK) {
+		if (knot_tls_pending(pend->tls) &&
+		    tcp_event_serve_fd(tcp, fd, &pend, pend->iface) != KNOT_EOK) {
 			tls_bearer_free(pend, tcp);
 			close(fd);
-		} else if (!knot_tls_pending(pend->tls)) {
+		} else if (!knot_tls_conn_blocked(pend->tls) && !knot_tls_pending(pend->tls)) {
 			move_conn_pendlist2fdset(tcp, pend);
 		}
 		poll_timeout = 0;
@@ -419,7 +437,10 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 	for (; !fdset_it_is_done(&it); fdset_it_next(&it)) {
 		bool should_close = false;
 		unsigned int idx = fdset_it_get_idx(&it);
-		if (fdset_it_is_error(&it)) {
+		if (tls_is_blocked(set, idx)) {
+			/* Any event would repeat until unblocked. */
+			move_conn_fdset2pendlist(tcp, &it);
+		} else if (fdset_it_is_error(&it)) {
 			should_close = (idx >= tcp->client_threshold);
 		} else if (fdset_it_is_pollin(&it)) {
 			const iface_t *iface = fdset_it_get_ctx(&it, 0);

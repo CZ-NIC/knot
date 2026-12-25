@@ -87,10 +87,17 @@ fail:
 	return NULL;
 }
 
+/*! \brief Drop one reference, return true if it was the last one. */
+static bool conn_release(knot_tls_conn_t *conn)
+{
+	// Not contrib/atomic.h, as the structure is in an installed header.
+	return __atomic_fetch_sub(&conn->fd_clones_count, 1, __ATOMIC_ACQ_REL) < 1;
+}
+
 _public_
 void knot_tls_conn_del(knot_tls_conn_t *conn)
 {
-	if (conn != NULL && conn->fd_clones_count-- < 1) {
+	if (conn != NULL && conn_release(conn)) {
 		if (!(conn->flags & KNOT_TLS_CONN_FATAL_ALERT)) {
 			(void)gnutls_bye(conn->session, GNUTLS_SHUT_WR);
 		}
@@ -106,14 +113,8 @@ bool knot_tls_session_available(knot_tls_conn_t *conn)
 	       (gnutls_session_get_flags(conn->session) & GNUTLS_SFLAGS_SESSION_TICKET);
 }
 
-_public_
-bool knot_tls_pending(knot_tls_conn_t *conn)
+static bool session_pending(knot_tls_conn_t *conn)
 {
-	if (conn == NULL || conn->session == NULL ||
-	    (conn->flags & KNOT_TLS_CONN_BLOCKED)) {
-		return false;
-	}
-
 	/* Early data are stored separately. A zero-sized read consumes nothing
 	 * and succeeds only if there are any. */
 	if ((conn->flags & KNOT_TLS_CONN_HANDSHAKE_DONE) &&
@@ -125,6 +126,20 @@ bool knot_tls_pending(knot_tls_conn_t *conn)
 	}
 
 	return gnutls_record_check_pending(conn->session) > 0;
+}
+
+_public_
+bool knot_tls_pending(knot_tls_conn_t *conn)
+{
+	if (conn == NULL || conn->session == NULL) {
+		return false;
+	}
+
+	if (knot_tls_conn_blocked(conn)) { // The session is used by another thread.
+		return (conn->flags & KNOT_TLS_CONN_PENDING);
+	}
+
+	return session_pending(conn);
 }
 
 _public_
@@ -173,7 +188,7 @@ int knot_tls_session_load(knot_tls_conn_t *conn, struct knot_tls_session *sessio
 _public_
 int knot_tls_handshake(knot_tls_conn_t *conn, bool oneshot)
 {
-	if (conn->flags & (KNOT_TLS_CONN_HANDSHAKE_DONE | KNOT_TLS_CONN_BLOCKED)) {
+	if (conn->flags & KNOT_TLS_CONN_HANDSHAKE_DONE) {
 		return KNOT_EOK;
 	}
 
@@ -280,7 +295,7 @@ ssize_t knot_tls_recv(knot_tls_conn_t *conn, void *data, size_t size)
 		return KNOT_EINVAL;
 	}
 
-	if (conn->flags & KNOT_TLS_CONN_BLOCKED) {
+	if (knot_tls_conn_blocked(conn)) {
 		return 0;
 	}
 
@@ -373,8 +388,20 @@ _public_
 void knot_tls_conn_block(knot_tls_conn_t *conn, bool block)
 {
 	if (block) {
-		conn->flags |= KNOT_TLS_CONN_BLOCKED;
-	} else {
-		conn->flags &= ~KNOT_TLS_CONN_BLOCKED;
+		if (session_pending(conn)) {
+			conn->flags |= KNOT_TLS_CONN_PENDING;
+		} else {
+			conn->flags &= ~KNOT_TLS_CONN_PENDING;
+		}
+		(void)__atomic_fetch_add(&conn->fd_clones_count, 1, __ATOMIC_ACQ_REL);
+	} else if (conn_release(conn)) { // The owner is gone, including the socket.
+		gnutls_deinit(conn->session);
+		free(conn);
 	}
+}
+
+_public_
+bool knot_tls_conn_blocked(knot_tls_conn_t *conn)
+{
+	return __atomic_load_n(&conn->fd_clones_count, __ATOMIC_ACQUIRE) > 0;
 }

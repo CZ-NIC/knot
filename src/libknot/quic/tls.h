@@ -25,7 +25,7 @@ struct gnutls_priority_st;
 typedef enum {
 	KNOT_TLS_CONN_HANDSHAKE_DONE = (1 << 0),
 	KNOT_TLS_CONN_SESSION_TAKEN  = (1 << 1), // unused, to be implemeted later
-	KNOT_TLS_CONN_BLOCKED        = (1 << 2),
+	KNOT_TLS_CONN_PENDING        = (1 << 2), // unread data was left in the session when the connection got blocked
 	KNOT_TLS_CONN_AUTHORIZED     = (1 << 3),
 	KNOT_TLS_CONN_EARLY_DATA     = (1 << 4), // data has been received in 0-RTT, possibly unsafe to use (as DDNS)
 	KNOT_TLS_CONN_EARLY_READDONE = (1 << 5), // early data has been already read (or none), don't attempt to read them further
@@ -44,7 +44,7 @@ typedef struct knot_tls_conn {
 	struct gnutls_session_int *session;
 	struct knot_tls_ctx *ctx;
 	int fd;
-	unsigned fd_clones_count;
+	unsigned fd_clones_count; // accessed by more threads, use knot_tls_conn_block() and knot_tls_conn_blocked()
 	knot_tls_conn_flag_t flags;
 	uint32_t ticket_lifetime;
 } knot_tls_conn_t;
@@ -81,6 +81,7 @@ knot_tls_conn_t *knot_tls_conn_new(knot_tls_ctx_t *ctx, int sock_fd);
  * \brief Free DoT connection struct.
  *
  * \note Doesn't close the TCP connection socket.
+ * \note If the connection is blocked, it's freed when released by the other thread.
  */
 void knot_tls_conn_del(knot_tls_conn_t *conn);
 
@@ -93,6 +94,8 @@ bool knot_tls_session_available(knot_tls_conn_t *conn);
  * \brief Check if the connection holds received data not read yet.
  *
  * Pipelined data inside GnuTLS no longer emit poll() on underlying TCP socket.
+ *
+ * \note For a blocked connection, this is the state from when it got blocked.
  */
 bool knot_tls_pending(knot_tls_conn_t *conn);
 
@@ -159,8 +162,22 @@ ssize_t knot_tls_recv(knot_tls_conn_t *conn, void *data, size_t size);
 ssize_t knot_tls_send(knot_tls_conn_t *conn, void *data, size_t size);
 
 /*!
- * \brief Set or unset the conection's BLOCKED flag.
+ * \brief Lend the connection to another thread, or release it.
+ *
+ * While blocked, only the other thread can use the connection (e.g. to send
+ * a delayed response). The owner must not use it or close its socket, just check
+ * knot_tls_conn_blocked(). The other thread must not touch the connection once
+ * it releases it.
+ *
+ * \param conn   DoT connection.
+ * \param block  True: block (called by the owner), false: release (called by
+ *               the other thread).
  */
 void knot_tls_conn_block(knot_tls_conn_t *conn, bool block);
+
+/*!
+ * \brief Check if the connection is lent to another thread.
+ */
+bool knot_tls_conn_blocked(knot_tls_conn_t *conn);
 
 /*! @} */
