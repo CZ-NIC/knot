@@ -128,6 +128,15 @@ int main(int argc, char *argv[])
 	ret = fdset_poll(&fdset, &it, 0, 100);
 	ok(ret == 0, "fdset_poll return 3");
 
+	int fds3[2];
+	ret = pipe(fds3);
+	ok(ret >= 0, "create pipe 3");
+	ret = fdset_add(&fdset, fds3[0], FDSET_POLLIN, NULL);
+	ok(ret >= 0, "add pipe 3 to fdset");
+	close(fds3[0]);
+	(void)fdset_remove(&fdset, ret, true); // epoll and kqueue fail on closed fd
+	ok(fdset_get_length(&fdset) == 0, "fdset size 0 after failed remove");
+	close(fds3[1]);
 
 	close(fds2[1]);
 	if (fd2_dup >= 0) {

@@ -131,24 +131,20 @@ int fdset_remove(fdset_t *set, const unsigned idx, bool no_close)
 		return KNOT_EINVAL;
 	}
 
+	/* Drop the entry from the set even if unregistering fails. */
+	int ret = KNOT_EOK;
 	const int fd = fdset_get_fd(set, idx);
 
 	/* Unregister explicitly. Closing isn't enough, as the descriptor may stay open
 	 * (no_close), and epoll keeps watching it while a duplicate exists (DDNS). */
 #ifdef HAVE_EPOLL
 	if (epoll_ctl(set->pfd, EPOLL_CTL_DEL, fd, NULL) != 0) {
-		if (!no_close) {
-			close(fd);
-		}
-		return knot_map_errno();
+		ret = knot_map_errno();
 	}
 #elif HAVE_KQUEUE
 	set->ev[idx].flags = EV_DELETE;
 	if (kevent(set->pfd, &set->ev[idx], 1, NULL, 0, NULL) < 0) {
-		if (!no_close) {
-			close(fd);
-		}
-		return knot_map_errno();
+		ret = knot_map_errno();
 	}
 #endif
 
@@ -185,7 +181,7 @@ int fdset_remove(fdset_t *set, const unsigned idx, bool no_close)
 #endif
 	}
 
-	return KNOT_EOK;
+	return ret;
 }
 
 int fdset_poll(fdset_t *set, fdset_it_t *it, const unsigned offset, const int timeout_ms)
