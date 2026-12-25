@@ -724,6 +724,11 @@ static int process_query_out(knot_layer_t *ctx, knot_pkt_t *pkt)
 	assert(next_state != KNOT_STATE_ASYNC); /* at the beginning or resuming cant be in async */
 #endif
 	if (NON_CONTINUABLE_STATE(next_state)) {
+		/* Resumed after a failure, END hooks of the zone have to be called as well. */
+		if (qdata->extra->zone != NULL) {
+			zone_plan = qdata->extra->zone->query_plan;
+		}
+
 		if (state->process_query_state == PROCESS_QUERY_STATE_DONE_ZONE_PLAN_BEGIN) {
 			/* Async state and failurs are result of query_* methods
 			 * Go to query_* and recover execution from there. */
@@ -809,6 +814,8 @@ run_query:
 
 finish:
 	STATE_MACHINE_RUN_STATE(state, next_state, KNOT_STATE_ASYNC, process_query_state, PROCESS_QUERY_STATE_DONE_HANDLE_ERROR) {
+		*step_to_use = NULL; /* Don't resume from an interrupted BEGIN stage. */
+
 		switch (next_state) {
 		case KNOT_STATE_NOOP:
 			break;
