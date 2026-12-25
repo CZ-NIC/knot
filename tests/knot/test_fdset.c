@@ -136,6 +136,9 @@ int main(int argc, char *argv[])
 	close(fds3[0]);
 	(void)fdset_remove(&fdset, ret, true); // epoll and kqueue fail on closed fd
 	ok(fdset_get_length(&fdset) == 0, "fdset size 0 after failed remove");
+
+	ret = fdset_add(&fdset, fds3[0], FDSET_POLLIN, NULL); // epoll and kqueue fail on closed fd
+	ok(fdset_get_length(&fdset) == (ret < 0 ? 0 : 1), "fdset size unchanged after failed add");
 	close(fds3[1]);
 
 	close(fds2[1]);

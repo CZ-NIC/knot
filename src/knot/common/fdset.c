@@ -94,7 +94,7 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 		return KNOT_ENOMEM;
 	}
 
-	const int idx = set->n++;
+	const int idx = set->n;
 	set->ctx[set->ctx_count * idx] = ctx;
 	for (int i = 1; i < set->ctx_count; i++) {
 		set->ctx[set->ctx_count * idx + i] = NULL;
@@ -121,6 +121,9 @@ int fdset_add(fdset_t *set, const int fd, const fdset_event_t events, void *ctx)
 	set->pfd[idx].events = events;
 	set->pfd[idx].revents = 0;
 #endif
+
+	/* Count the entry only if the registration succeeded. */
+	set->n++;
 
 	return idx;
 }
