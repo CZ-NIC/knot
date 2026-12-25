@@ -411,6 +411,11 @@ static int tcp_send_produced_result(dns_request_handler_context_t *dns_handler,
 	}
 	if (sent != size) {
 		tcp_log_error(&req->req_data.source_addr, "send", sent, tls_conn != NULL);
+#ifdef ENABLE_ASYNC_QUERY_HANDLING
+		// The result isn't evaluated if the request was asynchronous, so let
+		// the event loop close the connection.
+		(void)shutdown(req->req_data.params.socket, SHUT_RDWR);
+#endif
 	}
 
 	return sent;
@@ -438,36 +443,16 @@ static void tcp_async_query_completed_callback(dns_request_handler_context_t *ne
 {
 	tcp_context_t *tcp = caa_container_of(net, tcp_context_t, dns_handler);
 	network_dns_request_t *tcp_req = caa_container_of(req, network_dns_request_t, dns_req);
-	knot_tls_conn_t *tls_conn = req->req_data.params.tls_conn;
 
+	// The response has already been sent by tcp_send_produced_result().
 	if (!dns_handler_request_is_cancelled(tcp_req->dns_req)) {
 		// The request could have been suspended before the authorization.
 		store_tls_auth(&req->req_data.params);
 
-		bool err = false;
-		// Send the response
-		if (req->req_data.tx->iov_len > 0) {
-			int size = req->req_data.tx->iov_len;
-			int sent;
-			if (tls_conn != NULL) {
-				sent = knot_tls_send(tls_conn, req->req_data.tx->iov_base, size);
-			} else {
-				sent = net_dns_tcp_send(req->req_data.params.socket, req->req_data.tx->iov_base,
-				                        size, tcp->io_timeout);
-			}
-			if (sent != size) {
-				tcp_log_error(&req->req_data.source_addr, "send", sent, tcp->dns_handler.server);
-				err = true;
-			}
-		}
-
 		// Cleanup async req from fd to allow fd receive more request
 		int idx = fdset_get_index_for_fd(&tcp->set, req->req_data.params.socket);
 		*fdset_ctx(&tcp->set, idx, CTX_REQ) = NULL;
-
-		if (!err) {
-			fdset_set_watchdog(&tcp->set, idx, tcp->idle_timeout);
-		}
+		fdset_set_watchdog(&tcp->set, idx, tcp->idle_timeout);
 	}
 
 	// Free the request
