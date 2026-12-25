@@ -369,23 +369,36 @@ int zone_tree_it_sub_begin(zone_tree_t *tree, const knot_dname_t *sub_root,
 	return KNOT_EOK;
 }
 
+static void double_it_switch(zone_tree_it_t *it)
+{
+	zone_tree_it_t *second = it->next_it;
+	it->next_it = NULL;
+	zone_tree_it_free(it);
+	memcpy(it, second, sizeof(*it));
+	free(second);
+}
+
 int zone_tree_it_double_begin(zone_tree_t *first, zone_tree_t *second, zone_tree_it_t *it)
 {
 	if (it->tree == NULL) {
+		if (second != NULL) {
+			int ret = KNOT_ENOMEM;
+			it->next_it = calloc(1, sizeof(*it->next_it));
+			if (it->next_it == NULL || ((ret = zone_tree_it_begin(second, it->next_it)) != KNOT_EOK)) {
+				return ret;
+			}
+		}
+
 		it->it = trie_it_begin(first->trie);
 		if (it->it == NULL) {
+			zone_tree_it_free(it);
 			return KNOT_ENOMEM;
 		}
-		if (trie_it_finished(it->it) && second != NULL) { // first tree is empty
-			trie_it_free(it->it);
-			it->it = trie_it_begin(second->trie);
-			it->tree = second;
-			it->next_tree = NULL;
-		} else {
-			it->tree = first;
-			it->next_tree = second;
-		}
+		it->tree = first;
 		it->binode_second = ((it->tree->flags & ZONE_TREE_BINO_SECOND) ? 1 : 0);
+		if (trie_it_finished(it->it) && second != NULL) { // first tree is empty
+			double_it_switch(it);
+		}
 	}
 	return KNOT_EOK;
 }
@@ -416,18 +429,19 @@ void zone_tree_it_del(zone_tree_it_t *it)
 void zone_tree_it_next(zone_tree_it_t *it)
 {
 	trie_it_next(it->it);
-	if (it->next_tree != NULL && trie_it_finished(it->it)) {
-		trie_it_free(it->it);
-		it->tree = it->next_tree;
-		it->binode_second = ((it->tree->flags & ZONE_TREE_BINO_SECOND) ? 1 : 0);
-		it->next_tree = NULL;
-		it->it = trie_it_begin(it->tree->trie);
+	if (it->next_it != NULL && trie_it_finished(it->it)) {
+		assert(it->sub_root == NULL);
+		double_it_switch(it);
 		assert(it->sub_root == NULL);
 	}
 }
 
 void zone_tree_it_free(zone_tree_it_t *it)
 {
+	if (it->next_it != NULL) {
+		zone_tree_it_free(it->next_it);
+		free(it->next_it);
+	}
 	trie_it_free(it->it);
 	knot_dname_free(it->sub_root, NULL);
 	memset(it, 0, sizeof(*it));
