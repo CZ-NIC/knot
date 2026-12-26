@@ -335,6 +335,11 @@ static void tcp_wait_for_events(tcp_context_t *tcp)
 
 	/* If throttled, temporarily ignore new TCP connections. */
 	unsigned offset = tcp->is_throttled ? tcp->client_threshold : 0;
+#ifdef ENABLE_ASYNC_QUERY_HANDLING
+	if (tcp->is_throttled) {
+		offset--; // Don't ignore the async completion notification.
+	}
+#endif
 
 	/* Wait for events. */
 	fdset_it_t it;
@@ -571,6 +576,7 @@ int tcp_master(dthread_t *thread)
 	}
 
 	tcp.client_threshold++;
+	tcp.max_worker_fds++;
 #endif
 
 	for (;;) {
