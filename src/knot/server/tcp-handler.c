@@ -389,6 +389,12 @@ int tcp_master(dthread_t *thread)
 	};
 	knot_layer_init(&tcp.layer, &mm, process_query_layer());
 
+	/* Initialize the descriptor set first as it's always cleared at the end. */
+	ret = fdset_init(&tcp.set, FDSET_RESIZE_STEP, 2);
+	if (ret != KNOT_EOK) {
+		goto finish;
+	}
+
 	/* Create iovec abstraction. */
 	for (unsigned i = 0; i < 2; ++i) {
 		tcp.iov[i].iov_len = KNOT_WIRE_MAX_PKTSIZE;
@@ -397,12 +403,6 @@ int tcp_master(dthread_t *thread)
 			ret = KNOT_ENOMEM;
 			goto finish;
 		}
-	}
-
-	/* Initialize descriptors for the configured interfaces and bound sockets. */
-	ret = fdset_init(&tcp.set, FDSET_RESIZE_STEP, 2);
-	if (ret != KNOT_EOK) {
-		goto finish;
 	}
 
 	bool tls = false;
