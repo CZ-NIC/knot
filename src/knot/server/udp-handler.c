@@ -572,11 +572,14 @@ int udp_master(dthread_t *thread)
 	/* Allocate descriptors for the configured interfaces. */
 	bool quic = false;
 	void *xdp_socket = NULL;
+
+	/* Initialize the descriptor set first as it's always cleared at the end. */
 	fdset_t fds;
 	ret = fdset_init(&fds, handler->server->n_ifaces, 1);
 	if (ret != KNOT_EOK) {
 		goto finish;
 	}
+
 	unsigned nfds = udp_set_ifaces(handler->server, handler->server->n_ifaces,
 	                               &fds, dt_thread_id, (xdp_thread ? &xdp_socket : NULL),
 	                               &quic);
