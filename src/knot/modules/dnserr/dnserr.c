@@ -348,6 +348,8 @@ static knotd_in_state_t handle_report(knotd_in_state_t state, knot_pkt_t *pkt,
 		}
 	}
 
+	knot_wire_set_aa(pkt->wire);
+
 	return KNOTD_IN_STATE_HIT;
 }
 
