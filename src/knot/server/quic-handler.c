@@ -169,7 +169,7 @@ int uq_send_sweep(struct knot_quic_reply *r)
 #if defined(IP_PKTINFO)
 		cmsg.cmsg.cmsg_type = IP_PKTINFO;
 		cmsg.cmsg.cmsg_len = CMSG_LEN(sizeof(struct in_pktinfo));
-		memcpy(&((struct in_pktinfo *)CMSG_DATA(&cmsg.cmsg))->ipi_addr,
+		memcpy(&((struct in_pktinfo *)CMSG_DATA(&cmsg.cmsg))->ipi_spec_dst,
 		       &((const struct sockaddr_in *)r->ip_loc)->sin_addr,
 		       sizeof(struct in_addr));
 #elif defined(IP_SENDSRCADDR)
