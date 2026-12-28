@@ -125,6 +125,7 @@ resp.check_counts(answer=0, authority=1, additional=0)
 
 # Report accepted over TCP
 resp = agent.dig(report1.query(), "TXT", udp=False)
+resp.check(rcode="NOERROR", flags="AA", noflags="TC")
 resp.check_record(section="answer", rtype="TXT", ttl="3", rdata=ERR_RESP)
 resp.check_counts(answer=1, authority=0, additional=0)
 check_report(agent, report1, 1)
