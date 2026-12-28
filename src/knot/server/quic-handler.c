@@ -207,7 +207,7 @@ void uq_free_sweep(struct knot_quic_reply *r)
 	(void)r;
 }
 
-void quic_sweep_table(knot_quic_table_t *table, knot_sweep_stats_t *stats, int fd)
+void quic_sweep_table(knot_quic_table_t *table, knot_sweep_stats_t *stats)
 {
 	if (table == NULL) {
 		return;

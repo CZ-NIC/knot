@@ -52,9 +52,8 @@ void quic_reconfigure_table(knot_quic_table_t *table);
  *
  * \param table    QUIC connection table.
  * \param stats    Statistics to be updated.
- * \param fd       Standard socket descriptor to send sweep replies through.
  */
-void quic_sweep_table(knot_quic_table_t *table, knot_sweep_stats_t *stats, int fd);
+void quic_sweep_table(knot_quic_table_t *table, knot_sweep_stats_t *stats);
 
 /*!
  * \brief Deallocate QUIC connecton table.

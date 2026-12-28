@@ -1129,14 +1129,14 @@ int knot_quic_send(knot_quic_table_t *quic_table, knot_quic_conn_t *conn,
                    knot_quic_reply_t *reply, unsigned max_msgs,
                    knot_quic_send_flag_t flags)
 {
-	int sock_fd = conn != NULL ? conn->sock_fd : -1;
-	if (reply != NULL && reply->sock == NULL && sock_fd >= 0) {
-		reply->sock = &sock_fd;
+	bool conn_sock = (reply != NULL && reply->sock == NULL && conn != NULL && conn->sock_fd >= 0);
+	if (conn_sock) {
+		reply->sock = &conn->sock_fd;
 	}
 
 	int ret = do_send(quic_table, conn, reply, max_msgs, flags);
 
-	if (reply != NULL && reply->sock == &sock_fd) {
+	if (conn_sock) {
 		reply->sock = NULL;
 	}
 
