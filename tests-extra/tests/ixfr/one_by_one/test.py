@@ -22,7 +22,7 @@ serials = [0]*5
 serials[0] = master.zones_wait(zones)
 slave.zones_wait(zones)
 
-slave.ctl("zone-freeze")
+slave.ctl("zone-freeze", wait=True)
 
 for i in range(4):
     for zone in zones:
