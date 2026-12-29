@@ -1485,6 +1485,7 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 		zone_update_what_t next_what = UPDATE_IT_ADDITIONS | (it->full_rrs ? UPDATE_IT_FULL_RRS : 0);
 		it->next_it = calloc(1, sizeof(*it->next_it));
 		if (it->next_it == NULL || (ret = zone_update_it_begin(it->next_it, update, next_what, p_ret)) != KNOT_EOK) {
+			zone_update_it_free(it->next_it);
 			free(it->next_it);
 			it->next_it = NULL;
 			return ret;
@@ -1539,7 +1540,11 @@ int zone_update_it_begin(zone_update_it_t *it, zone_update_t *update, zone_updat
 	} else {
 		return KNOT_ENOTSUP; // FULL update can only be iterated with UPDATE_IT_NEWZONE
 	}
-	it->ret = p_ret;
+	if (it->ret == &ret) {
+		it->ret = p_ret;
+	} else if (ret == KNOT_EOK && p_ret != NULL) {
+		ret = *p_ret; // already switched to additions, which report errors to p_ret
+	}
 
 	return ret;
 }
@@ -1574,6 +1579,7 @@ void zone_update_it_free(zone_update_it_t *it)
 {
 	if (it != NULL) {
 		zone_update_it_free(it->next_it);
+		free(it->next_it);
 		knot_rdataset_clear(&it->buf, NULL);
 		zone_tree_it_free(&it->tree_it);
 		memset(it, 0, sizeof(*it));
