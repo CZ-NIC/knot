@@ -19,6 +19,17 @@ typedef struct {
 	knot_time_t nsec3_salt_created;
 } knot_kasp_zone_t;
 
+/*!
+ * \brief Determine and set DNSKEY flags by trial-and-error using known keytag.
+ *
+ * \param key      Key with the public key and algorithm set.
+ * \param keytag   Known keytag of the key.
+ *
+ * \retval KNOT_EOK     The matching flags have been set.
+ * \retval KNOT_EMALF   No flags match, i.e. the keytag belongs to another key.
+ */
+int dnskey_guess_flags(dnssec_key_t *key, uint16_t keytag);
+
 int params2kaspkey(const knot_dname_t *dname, key_params_t *params,
                    knot_kasp_key_t *key);
 

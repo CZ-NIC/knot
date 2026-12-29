@@ -2434,7 +2434,9 @@ policy's "trash bin" (see :ref:`trash-delay<policy_trash-delay>`), and reuses it
 several matching trashed keys qualify, the most recently deleted one is used. This
 only ever applies at the moment a zone has zero active keys (never during a key
 rollover), and is purely a best-effort optimization: if no suitable trashed key is
-found, a new key is generated exactly as when this option is disabled.
+found, a new key is generated exactly as when this option is disabled. A reused key
+retains its original DNSKEY flags, even if :ref:`deleg-adt<policy_deleg-adt>` has
+been changed since then.
 
 This is useful when a zone is deleted and promptly recreated under the same name
 (for example a zone dropped from and re-added to a :ref:`catalog zone<Catalog

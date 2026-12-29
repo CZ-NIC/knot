@@ -171,12 +171,16 @@ static int load_trash_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
 		return KNOT_ENOENT;
 	}
 
-	dnssec_key_set_flags(key->key, dnskey_flags(flags & DNSKEY_GENERATE_SEP_ON, flags & DNSKEY_GENERATE_ADT_ON));
 	ret = kdnssec_load_private(ctx->keystores, key->id, key->key, NULL, NULL, NULL);
-	if (ret == KNOT_EOK && dnssec_key_get_keytag(key->key) != params->keytag) {
-		log_zone_warning(ctx->zone->dname, "DNSSEC, trashed key %s, keytag mismatch, skipping",
-		                 key->id);
-		ret = KNOT_EMALF;
+	if (ret == KNOT_EOK) {
+		// The trash doesn't contain DNSKEY flags, which can differ from the current policy.
+		ret = dnskey_guess_flags(key->key, params->keytag);
+		if (ret != KNOT_EOK) {
+			log_zone_warning(ctx->zone->dname, "DNSSEC, trashed key %s, keytag mismatch, skipping",
+			                 key->id);
+		} else if (dnssec_key_get_flags(key->key) & KNOT_DNSKEY_FLAG_REVOKE) {
+			ret = KNOT_ENOENT;
+		}
 	}
 	if (ret != KNOT_EOK) {
 		free_kasp_key(key);

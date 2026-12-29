@@ -27,8 +27,7 @@ static int key_params_check(key_params_t *params)
 	return KNOT_EOK;
 }
 
-/*! \brief Determine presence of SEP bit by trial-end-error using known keytag. */
-static int dnskey_guess_flags(dnssec_key_t *key, uint16_t keytag)
+int dnskey_guess_flags(dnssec_key_t *key, uint16_t keytag)
 {
 	dnssec_key_set_flags(key, DNSKEY_FLAGS_KSK);
 	if (dnssec_key_get_keytag(key) == keytag) {

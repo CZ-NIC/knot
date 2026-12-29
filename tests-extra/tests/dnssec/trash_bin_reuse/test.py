@@ -29,6 +29,10 @@ def zone_keys(server, zone, trash=False):
 def zone_trash_keys(server, zone):
     return zone_keys(server, zone, trash=True)
 
+def zone_ds(server, zone):
+    _, ds, _ = Keymgr.run_check(server.confile, zone.name, "ds")
+    return ds
+
 def delete_all_keys(server, zone):
     for key_id in set(zone_keys(server, zone)): # CSK is listed twice.
         Keymgr.run_check(server.confile, zone.name, "delete", key_id)
@@ -81,6 +85,21 @@ new_ksks, new_zsks = zone_ksks_zsks(master, zone_reuse)
 comparebr(set(new_ksks), set(orig_ksks), "KSK automatically reused from trash bin (same keytag)")
 comparebr(set(new_zsks), set(orig_zsks), "ZSK automatically reused from trash bin (same keytag)")
 comparebr(zone_trash_keys(master, zone_reuse), [], "trash bin emptied after automatic reuse")
+
+# --- Positive: reuse with the original flags despite changed deleg-adt ----
+
+orig_ds = zone_ds(master, zone_reuse)
+
+delete_all_keys(master, zone_reuse)
+master.dnssec([zone_reuse]).deleg_adt = True
+master.gen_confile()
+master.reload()
+master.ctl("zone-sign %s" % zone_reuse.name, wait=True)
+
+new_ksks, new_zsks = zone_ksks_zsks(master, zone_reuse)
+comparebr(set(new_ksks), set(orig_ksks), "KSK reused after deleg-adt change")
+comparebr(set(new_zsks), set(orig_zsks), "ZSK reused after deleg-adt change")
+comparebr(zone_ds(master, zone_reuse), orig_ds, "DS not changed after deleg-adt change")
 
 # --- Positive: CSK reuse (single-type-signing) ---------------------------
 
