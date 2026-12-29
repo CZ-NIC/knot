@@ -85,6 +85,7 @@ typedef struct knot_quic_conn {
 	int16_t stream_inprocess; // index of first stream that has complete incomming data to be processed (aka inbuf_fin)
 	knot_quic_conn_flag_t flags;
 	int qlog_fd;
+	int sock_fd;
 	int64_t streams_first; // stream_id/4 of first allocated stream
 	size_t ibufs_size;
 	size_t obufs_size;

@@ -228,6 +228,7 @@ knot_quic_conn_t *quic_table_add(ngtcp2_conn *ngconn, const ngtcp2_cid *cid,
 	conn->quic_table = table;
 	conn->stream_inprocess = -1;
 	conn->qlog_fd = -1;
+	conn->sock_fd = -1;
 
 	conn->next_expiry = UINT64_MAX;
 	if (!heap_insert(table->expiry_heap, (heap_val_t *)conn)) {

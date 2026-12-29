@@ -90,6 +90,10 @@ void quic_handler(knotd_qdata_params_t *params, knot_layer_t *layer,
 	(void)knot_quic_handle(table, &rpl, idle_close, &conn);
 
 	if (conn != NULL) {
+		if (conn->sock_fd == -1) {
+			conn->sock_fd = params->socket;
+		}
+
 		handle_quic_streams(conn, params, layer);
 
 		(void)knot_quic_send(table, conn, &rpl, QUIC_MAX_SEND_PER_RECV, 0);
@@ -146,7 +150,11 @@ int uq_alloc_sweep(struct knot_quic_reply *r)
 
 int uq_send_sweep(struct knot_quic_reply *r)
 {
-	int fd = (int)(size_t)r->sock;
+	if (r->sock == NULL) {
+		return KNOT_NET_ESEND;
+	}
+
+	int fd = *(int *)(r->sock);
 
 	cmsg_pktinfo_t cmsg = { 0 };
 	if (r->ip_loc->ss_family == AF_INET6) {
@@ -161,7 +169,7 @@ int uq_send_sweep(struct knot_quic_reply *r)
 #if defined(IP_PKTINFO)
 		cmsg.cmsg.cmsg_type = IP_PKTINFO;
 		cmsg.cmsg.cmsg_len = CMSG_LEN(sizeof(struct in_pktinfo));
-		memcpy(&((struct in_pktinfo *)CMSG_DATA(&cmsg.cmsg))->ipi_addr,
+		memcpy(&((struct in_pktinfo *)CMSG_DATA(&cmsg.cmsg))->ipi_spec_dst,
 		       &((const struct sockaddr_in *)r->ip_loc)->sin_addr,
 		       sizeof(struct in_addr));
 #elif defined(IP_SENDSRCADDR)
@@ -199,7 +207,7 @@ void uq_free_sweep(struct knot_quic_reply *r)
 	(void)r;
 }
 
-void quic_sweep_table(knot_quic_table_t *table, knot_sweep_stats_t *stats, int fd)
+void quic_sweep_table(knot_quic_table_t *table, knot_sweep_stats_t *stats)
 {
 	if (table == NULL) {
 		return;
@@ -208,7 +216,7 @@ void quic_sweep_table(knot_quic_table_t *table, knot_sweep_stats_t *stats, int f
 	uint8_t sendbuf[SWEEP_BUF_SIZE];
 	struct iovec r_iov = { .iov_base = sendbuf };
 	knot_quic_reply_t r = {
-		.sock = (void *)(size_t)fd,
+		.sock = NULL,
 		.out_payload = &r_iov,
 		.alloc_reply = uq_alloc_sweep,
 		.send_reply = uq_send_sweep,
