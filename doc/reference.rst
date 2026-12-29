@@ -2442,8 +2442,8 @@ rollover), and is purely a best-effort optimization: if no suitable trashed key 
 found, a new key is generated exactly as when this option is disabled.
 
 This is useful when a zone is deleted and promptly recreated under the same name
-(for example a zone dropped from and re-added to a :ref:`catalog zone<Catalog
-zones>`), so that a previously published DS record at the parent zone doesn't need
+(for example a zone dropped from and re-added to a :ref:`catalog zone<catalog-zones>`),
+so that a previously published DS record at the parent zone doesn't need
 to be re-established, avoiding a DNSSEC validation outage while the new DS
 propagates. A reused key is activated immediately, without the usual
 :ref:`propagation-delay<policy_propagation-delay>` staging, since its DNSKEY/DS was
