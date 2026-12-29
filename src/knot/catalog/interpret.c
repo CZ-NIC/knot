@@ -91,7 +91,7 @@ static const knot_dname_t *property_get_member(const zone_node_t *prop_node,
                                                const knot_dname_t **owner)
 {
 	assert(prop_node != NULL);
-	knot_rdataset_t *ptr = node_rdataset(prop_node->parent, KNOT_RRTYPE_PTR);
+	knot_rdataset_t *ptr = node_rdataset(node_parent(prop_node), KNOT_RRTYPE_PTR);
 	if (ptr == NULL) {
 		// fallback: search in provided complete zone contents
 		const knot_dname_t *memb_name = knot_dname_next_label(prop_node->owner);
