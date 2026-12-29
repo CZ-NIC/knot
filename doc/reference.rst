@@ -2431,12 +2431,15 @@ its own at all, Knot first looks for a still-valid (unexpired) key of the requir
 type (KSK, ZSK, or CSK) and algorithm belonging to that exact zone name in the
 policy's "trash bin" (see :ref:`trash-delay<policy_trash-delay>`), and reuses it
 (same key material, same keytag, same DS) instead of generating a new key. If
-several matching trashed keys qualify, the most recently deleted one is used. This
-only ever applies at the moment a zone has zero active keys (never during a key
+several matching trashed keys qualify, the most recently deleted one is used. If they
+were deleted at once (e.g. the zone was removed during a key rollover), the one that
+was active is preferred. A revoked key is never reused. A reused key retains its
+original DNSKEY flags, even if :ref:`deleg-adt<policy_deleg-adt>` has been changed
+since then.
+
+This only ever applies at the moment a zone has zero active keys (never during a key
 rollover), and is purely a best-effort optimization: if no suitable trashed key is
-found, a new key is generated exactly as when this option is disabled. A reused key
-retains its original DNSKEY flags, even if :ref:`deleg-adt<policy_deleg-adt>` has
-been changed since then.
+found, a new key is generated exactly as when this option is disabled.
 
 This is useful when a zone is deleted and promptly recreated under the same name
 (for example a zone dropped from and re-added to a :ref:`catalog zone<Catalog

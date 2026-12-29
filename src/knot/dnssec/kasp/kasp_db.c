@@ -12,6 +12,7 @@
 #include "contrib/wire_ctx.h"
 #include "knot/conf/conf.h"
 #include "knot/dnssec/kasp/kasp_zone.h"
+#include "knot/dnssec/kasp/keystate.h"
 #include "knot/dnssec/key_records.h"
 #include "knot/dnssec/zone-keys.h"
 
@@ -231,6 +232,9 @@ static MDB_val trash_serialize(const key_params_t *params,
                                uint64_t deleted, uint64_t expires)
 {
 	uint8_t flags = flags_serialize(params);
+	// Trash-only flags, they mustn't collide with those from flags_serialize().
+	flags |= (params->was_active ? 0x20 : 0);
+	flags |= (params->was_revoked ? 0x40 : 0);
 
 	// expires must go first because of faster checking/deserialization.
 	return knot_lmdb_make_key("LLHBB", expires, deleted,
@@ -249,6 +253,8 @@ static bool trash_deserialize(const MDB_val *val, key_params_t *params)
 	                         &params->timing.remove, &params->timing.created,
 	                         &params->keytag, &params->algorithm, &flags)) {
 		bool flags_ok = flags_deserialize(params, flags);
+		params->was_active = ((flags & 0x20) ? true : false);
+		params->was_revoked = ((flags & 0x40) ? true : false);
 		if (flags_ok && (params->is_ksk || !params->is_csk)) {
 			return true;
 		}
@@ -395,7 +401,8 @@ static size_t keyid_inuse(knot_lmdb_txn_t *txn, const char *key_id, key_params_t
 }
 
 /*! \brief Make a trash record for the key in KASP DB. */
-static int make_trash_key(knot_lmdb_txn_t *txn, MDB_val *key, MDB_val *val, uint32_t delay)
+static int make_trash_key(knot_lmdb_txn_t *txn, MDB_val *key, MDB_val *val,
+                          knot_time_t now, uint32_t delay)
 {
 	int ret = KNOT_EOK;
 	uint8_t kclass;
@@ -410,7 +417,9 @@ static int make_trash_key(knot_lmdb_txn_t *txn, MDB_val *key, MDB_val *val, uint
 			return KNOT_EMALF;
 		}
 		free(params.public_key.data);
-		uint64_t now = knot_time();
+		knot_kasp_key_t kasp_key = { .timing = params.timing };
+		params.was_active = (get_key_state(&kasp_key, now) == DNSSEC_KEY_STATE_ACTIVE);
+		params.was_revoked = knot_time_leq(params.timing.revoke, now);
 		MDB_val nkey = make_key_str(KASPDBKEY_TRASH, dname, str);
 		MDB_val nval = trash_serialize(&params, now, now + delay);
 		knot_lmdb_insert(txn, &nkey, &nval);
@@ -455,7 +464,7 @@ int kasp_db_delete_key(knot_lmdb_db_t *db, const knot_dname_t *zone_name, const 
 		MDB_val val = txn.cur_val;
 		bool used = (keyid_inuse(&txn, key_id, NULL) > 0);
 		if (!used && delay > 0) {
-			int ret = make_trash_key(&txn, &key, &val, delay);
+			int ret = make_trash_key(&txn, &key, &val, knot_time(), delay);
 			if (ret != KNOT_EOK) {
 				knot_lmdb_abort(&txn);
 				free(search.mv_data);
@@ -485,6 +494,7 @@ int kasp_db_delete_keys(knot_lmdb_db_t *db, const knot_dname_t *zone_name,
 		return ret;
 	}
 	delay = use_trash ? ctx.policy->trash_delay : delay;
+	const knot_time_t now = knot_time(); // The same deletion time for all the keys.
 
 	MDB_val prefix = make_key_str(KASPDBKEY_PARAMS, zone_name, NULL);
 	knot_lmdb_txn_t txn = { 0 };
@@ -502,7 +512,7 @@ int kasp_db_delete_keys(knot_lmdb_db_t *db, const knot_dname_t *zone_name,
 		assert(count > 0);
 		if (count == 1) {
 			if (delay > 0) {
-				ret = make_trash_key(&txn, &txn.cur_key, &txn.cur_val, delay);
+				ret = make_trash_key(&txn, &txn.cur_key, &txn.cur_val, now, delay);
 			} else {
 				ret = kdnssec_delete_from_keystores(ctx.keystores, key_id,
 				                                    zone_name, true, false);
@@ -668,6 +678,7 @@ int kasp_db_sweep_keys(knot_lmdb_db_t *db, sweep_cb keep_zone, void *cb_data)
 
 	kdnssec_ctx_t ctx = { 0 };
 	ret = kdnssec_orphan_ctx_init(conf(), &ctx);
+	const knot_time_t now = knot_time(); // The same deletion time for all the keys.
 
 	knot_lmdb_txn_t txn = { 0 };
 	knot_lmdb_begin(db, &txn, true);
@@ -686,7 +697,7 @@ int kasp_db_sweep_keys(knot_lmdb_db_t *db, sweep_cb keep_zone, void *cb_data)
 			assert(count > 0);
 			if (count == 1) {
 				ret = make_trash_key(&txn, &txn.cur_key, &txn.cur_val,
-				                     ctx.policy->trash_delay);
+				                     now, ctx.policy->trash_delay);
 				if (ret != KNOT_EOK) {
 					free(key_id);
 					break;

@@ -64,6 +64,30 @@ static void init_key_records(key_records_t *r)
 	knot_rrset_add_rdata(&r->rrsig, (uint8_t *)CHARS500_1, 500, NULL);
 }
 
+static void test_trash_state(const char *name, knot_kasp_key_timing_t timing,
+                             bool active, bool revoked)
+{
+	key_params_t key = params1;
+	key.id = "trash key id";
+	key.timing = timing;
+
+	int ret = kasp_db_add_key(db, zone1, &key);
+	is_int(KNOT_EOK, ret, "kasp_db: trash, %s key, add", name);
+	ret = kasp_db_delete_key(db, zone1, key.id, 100, NULL);
+	is_int(KNOT_EOK, ret, "kasp_db: trash, %s key, delete", name);
+
+	list_t l;
+	ret = kasp_db_list_keys(db, zone1, key.id, &l, true);
+	is_int(KNOT_EOK, ret, "kasp_db: trash, %s key, list", name);
+	is_int(1, list_size(&l), "kasp_db: trash, %s key, one record", name);
+	key_params_t *params = ((ptrnode_t *)HEAD(l))->d;
+	is_int(key.keytag, params->keytag, "kasp_db: trash, %s key, keytag", name);
+	ok(params->was_active == active, "kasp_db: trash, %s key, active state", name);
+	ok(params->was_revoked == revoked, "kasp_db: trash, %s key, revoked state", name);
+	free_key_params(params);
+	ptrlist_deep_free(&l, NULL);
+}
+
 int main(int argc, char *argv[])
 {
 	plan_lazy();
@@ -219,6 +243,20 @@ int main(int argc, char *argv[])
 	is_int(KNOT_EOK, ret, "kasp_db: delete key records");
 	ret = kasp_db_load_offline_records(db, zone1, &two, &time, &kr);
 	is_int(KNOT_ENOENT, ret, "kasp_db: no more key records");
+
+	knot_time_t now = knot_time();
+	knot_kasp_key_timing_t timing = { .publish = now - 100, .ready = now - 90 };
+	test_trash_state("ready", timing, false, false);
+	timing.active = now - 80;
+	test_trash_state("active", timing, true, false);
+	timing.revoke = now + 100;
+	test_trash_state("not yet revoked", timing, true, false);
+	timing.retire = now - 70;
+	test_trash_state("retired", timing, false, false);
+	timing.revoke = now - 60;
+	test_trash_state("revoked", timing, false, true);
+	timing.remove = now - 50;
+	test_trash_state("revoked and removed", timing, false, true);
 
 	knot_lmdb_deinit(db);
 

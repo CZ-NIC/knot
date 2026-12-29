@@ -34,6 +34,8 @@ typedef struct {
 typedef struct {
 	char *id;
 	knot_dname_t *dname;		/*!< Zone that was using the key. Relevant for trash keys only. */
+	bool was_active;		/*!< The key was active when deleted. Relevant for trash keys only. */
+	bool was_revoked;		/*!< The key was revoked before deletion. Relevant for trash keys only. */
 	bool is_ksk;
 	bool is_csk;
 	bool is_pub_only;

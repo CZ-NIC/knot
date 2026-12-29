@@ -101,6 +101,38 @@ comparebr(set(new_ksks), set(orig_ksks), "KSK reused after deleg-adt change")
 comparebr(set(new_zsks), set(orig_zsks), "ZSK reused after deleg-adt change")
 comparebr(zone_ds(master, zone_reuse), orig_ds, "DS not changed after deleg-adt change")
 
+# --- Negative: revoked KSK not reused even if it was deleted last ---------
+
+revoked_ksk = master.key_gen(zone_reuse.name, ksk="yes", publish="+0", ready="+0", active="+0",
+                             retire="+0", revoke="+0", remove="+1d")
+for key_id in orig_ksks + orig_zsks:
+    Keymgr.run_check(master.confile, zone_reuse.name, "delete", key_id)
+t.sleep(1.1) # Deletion times are in seconds.
+Keymgr.run_check(master.confile, zone_reuse.name, "delete", revoked_ksk)
+master.ctl("zone-sign %s" % zone_reuse.name, wait=True)
+
+new_ksks, new_zsks = zone_ksks_zsks(master, zone_reuse)
+comparebr(set(new_ksks), set(orig_ksks), "KSK reused instead of the revoked one")
+comparebr(set(new_zsks), set(orig_zsks), "ZSK reused despite the revoked KSK")
+comparebr(zone_trash_keys(master, zone_reuse), [revoked_ksk], "revoked KSK left in the trash bin")
+
+# --- Positive: active KSK preferred if all keys were deleted at once ------
+
+# Two KSKs as during a KSK rollover. The inactive one gets the lower key ID,
+# so that it precedes the active one in the KASP DB.
+new_ksk = master.key_gen(zone_reuse.name, ksk="yes")
+inactive_ksk, active_ksk = sorted(orig_ksks + [new_ksk])
+master.key_set(zone_reuse.name, inactive_ksk, publish="+0", ready="+1h", active="+1h")
+master.key_set(zone_reuse.name, active_ksk, publish="+0", ready="+0", active="+0")
+
+master.ctl("zone-purge -f +keys %s" % zone_reuse.name, wait=True)
+comparebr(zone_keys(master, zone_reuse), [], "zone_reuse has no active keys after purge")
+master.ctl("zone-sign %s" % zone_reuse.name, wait=True)
+
+new_ksks, new_zsks = zone_ksks_zsks(master, zone_reuse)
+comparebr(new_ksks, [active_ksk], "active KSK reused after purge")
+comparebr(set(new_zsks), set(orig_zsks), "ZSK reused after purge")
+
 # --- Positive: CSK reuse (single-type-signing) ---------------------------
 
 orig_csk_ksks, orig_csk_zsks = zone_ksks_zsks(master, zone_csk)

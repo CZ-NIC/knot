@@ -165,7 +165,7 @@ static int load_trash_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
 	}
 
 	// The key can be already expired if the garbage collector hasn't run yet.
-	if (key->is_for_later || !key_type_corresponds(key, ctx, flags) ||
+	if (params->was_revoked || key->is_for_later || !key_type_corresponds(key, ctx, flags) ||
 	    knot_time_lt(key->timing.remove, ctx->now)) {
 		free_kasp_key(key);
 		return KNOT_ENOENT;
@@ -200,16 +200,20 @@ static int reuse_trash_key(kdnssec_ctx_t *ctx, kdnssec_generate_flags_t flags,
 	}
 
 	knot_kasp_key_t best = { 0 };
+	bool best_active = false;
 
 	ptrnode_t *node;
 	WALK_LIST(node, trash) {
 		key_params_t *params = node->d;
 		knot_kasp_key_t key;
 		// Note that timing.created of a trashed key is the time of its deletion.
-		if ((best.key == NULL || knot_time_gt(params->timing.created, best.timing.created)) &&
+		// It's the same for all keys of a removed zone, so the active one is preferred.
+		int cmp = knot_time_cmp(params->timing.created, best.timing.created);
+		if ((best.key == NULL || cmp > 0 || (cmp == 0 && params->was_active && !best_active)) &&
 		    load_trash_key(ctx, flags, params, &key) == KNOT_EOK) {
 			free_kasp_key(&best);
 			best = key;
+			best_active = params->was_active;
 		}
 		free_key_params(params);
 	}
