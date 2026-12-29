@@ -85,7 +85,7 @@ int main(int argc, char *argv[])
 		ret = read(fd, &buf, sizeof(buf));
 		ok(ret == 1 && buf == PATTERN1[0], "fdset_it value check");
 
-		fdset_it_remove(&it);
+		fdset_it_remove(&it, false);
 	}
 	fdset_it_commit(&it);
 	ok(fdset_get_length(&fdset) == 2, "fdset size 2");
@@ -110,7 +110,7 @@ int main(int argc, char *argv[])
 		ret = read(fd, &buf, sizeof(buf));
 		ok(ret == 1 && buf == PATTERN2[0], "fdset_it value check");
 
-		fdset_it_remove(&it);
+		fdset_it_remove(&it, false);
 	}
 	fdset_it_commit(&it);
 	ok(fdset_get_length(&fdset) == 1, "fdset size 1");
@@ -118,7 +118,7 @@ int main(int argc, char *argv[])
 	pthread_join(t1, 0);
 	pthread_join(t2, 0);
 
-	ret = fdset_remove(&fdset, 0);
+	ret = fdset_remove(&fdset, 0, false);
 	ok(ret == KNOT_EOK, "fdset remove");
 	close(fds0[1]);
 	ok(fdset_get_length(&fdset) == 0, "fdset size 0");
@@ -128,6 +128,18 @@ int main(int argc, char *argv[])
 	ret = fdset_poll(&fdset, &it, 0, 100);
 	ok(ret == 0, "fdset_poll return 3");
 
+	int fds3[2];
+	ret = pipe(fds3);
+	ok(ret >= 0, "create pipe 3");
+	ret = fdset_add(&fdset, fds3[0], FDSET_POLLIN, NULL);
+	ok(ret >= 0, "add pipe 3 to fdset");
+	close(fds3[0]);
+	(void)fdset_remove(&fdset, ret, true); // epoll and kqueue fail on closed fd
+	ok(fdset_get_length(&fdset) == 0, "fdset size 0 after failed remove");
+
+	ret = fdset_add(&fdset, fds3[0], FDSET_POLLIN, NULL); // epoll and kqueue fail on closed fd
+	ok(fdset_get_length(&fdset) == (ret < 0 ? 0 : 1), "fdset size unchanged after failed add");
+	close(fds3[1]);
 
 	close(fds2[1]);
 	if (fd2_dup >= 0) {
