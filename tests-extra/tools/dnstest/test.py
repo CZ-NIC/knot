@@ -12,7 +12,8 @@ import enum
 import dns.name
 import dns.zone
 import zone_generate
-from subprocess import Popen, PIPE, check_call, CalledProcessError, check_output, run, DEVNULL
+from subprocess import Popen, PIPE, check_call, CalledProcessError, check_output, run, DEVNULL, \
+                       TimeoutExpired
 from dnstest.utils import *
 from dnstest.context import Context
 import dnstest.params as params
@@ -378,6 +379,7 @@ class Test(object):
     def end(self):
         '''Finish testing'''
 
+        self.stop_tcpdump()
         self.stop(check=True)
         self._clean_lock_file()
         Context().test = None
@@ -737,3 +739,9 @@ class Test(object):
     def stop_tcpdump(self):
         if self.tcpdump_proc:
             self.tcpdump_proc.terminate()
+            try:
+                self.tcpdump_proc.wait(timeout=5)
+            except TimeoutExpired:
+                self.tcpdump_proc.kill()
+                self.tcpdump_proc.wait()
+            self.tcpdump_proc = None

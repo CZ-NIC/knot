@@ -3,7 +3,6 @@
 '''Test of DDNS forwarding over QUIC.'''
 
 import random
-import subprocess
 from dnstest.test import Test
 from dnstest.keys import Tsig
 from dnstest.utils import *
@@ -18,13 +17,7 @@ t.link(zones, master, slave, ddns=True)
 
 t.start()
 
-tcpdump_pcap = t.out_dir + "/traffic.pcap"
-tcpdump_fout = t.out_dir + "/tcpdump.out"
-tcpdump_ferr = t.out_dir + "/tcpdump.err"
-
-tcpdump_proc = subprocess.Popen(["tcpdump", "-i", "lo", "-w", tcpdump_pcap,
-                                 "port", str(master.quic_port), "or", "port", str(slave.quic_port)],
-                                stdout=open(tcpdump_fout, mode="a"), stderr=open(tcpdump_ferr, mode="a"))
+t.start_tcpdump(master.quic_port, slave.quic_port)
 
 try:
     serials = slave.zones_wait(zones)
@@ -38,7 +31,7 @@ try:
 
     t.xfr_diff(master, slave, zones)
 finally:
-    tcpdump_proc.terminate()
+    t.stop_tcpdump()
 
 if slave.log_search("QUIC/0-RTT, successfully forwarded"):
     set_err("0-RTT used for DDNS")
